@@ -22,14 +22,18 @@ def _function_return_dict(class_node, function_name):
 def _set_assignment(class_node, name):
     for node in class_node.body:
         if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == name:
-                    if isinstance(node.value, ast.Set):
-                        return {
-                            element.value
-                            for element in node.value.elts
-                            if isinstance(element, ast.Constant) and isinstance(element.value, str)
-                        }
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if (any(isinstance(target, ast.Name) and target.id == name for target in targets)
+                and isinstance(node.value, ast.Set)):
+            return {
+                element.value
+                for element in node.value.elts
+                if isinstance(element, ast.Constant) and isinstance(element.value, str)
+            }
     raise ValueError(f"Set assignment {name} not found")
 
 

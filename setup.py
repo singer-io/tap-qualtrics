@@ -19,7 +19,8 @@ setup(name="tap-qualtrics",
           'dev': [
               'parameterized',
               'mutmut',
-              'vcrpy',
+              'pytest>=9.0.3,<10',
+              'vcrpy>=8.2.1,<9',
               'responses',
               'jsonschema'
           ]
