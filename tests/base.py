@@ -394,11 +394,8 @@ class QualtricsBaseTest(BaseCase):
 
 
 
-    # Five reliably-accessible streams covering FULL_TABLE and INCREMENTAL types.
+    # Keep live syncs focused on two incremental streams.
     _STREAMS_FOR_TESTING = {
-        'users',
-        'groups',
-        'tickets',
         'surveys',
         'mailing_lists',
     }

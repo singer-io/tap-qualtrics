@@ -26,7 +26,7 @@ class QualtricsBookMarkTest(QualtricsBaseTest):
         """Verify mailing_lists writes a bookmark and sync 2 respects it."""
         conn_id = connections.ensure_connection(self)
 
-        # Discovery — our override filters catalog to the 5 selected streams.
+        # Discovery returns the streams used by the integration tests.
         found_catalogs = self.run_and_verify_check_mode(conn_id)
         test_catalogs = [c for c in found_catalogs
                          if c['stream_name'] in self.streams_to_test()]

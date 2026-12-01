@@ -13,5 +13,4 @@ class QualtricsAutomaticFields(MinimumSelectionTest, QualtricsBaseTest):
         return "tap_tester_qualtrics_automatic_fields_test"
 
     def streams_to_test(self):
-        streams_to_exclude = {'tickets'}
-        return self.expected_stream_names().difference(streams_to_exclude)
+        return self.expected_stream_names()
