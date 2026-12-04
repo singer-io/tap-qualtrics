@@ -17,7 +17,12 @@ setup(name="tap-qualtrics",
       ],
       extras_require={
           'dev': [
-              'parameterized'
+              'parameterized',
+              'mutmut',
+              'pytest>=9.0.3,<10',
+              'vcrpy>=8.2.1,<9',
+              'responses',
+              'jsonschema'
           ]
       },
       entry_points="""

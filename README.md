@@ -246,6 +246,96 @@ Command: python3 -m pytest -q tests/unittests
 Result: 622 passed, 2 subtests passed
 ```
 
+Branch-aware coverage gate:
+
+```text
+coverage run --branch -m pytest tests/unittests
+coverage report -m --fail-under=99
+```
+
+Targeted mutation testing (behavior strength checks):
+
+```text
+./scripts/run_mutation_tests.sh
+```
+
+This mutation run focuses on:
+
+- `tap_qualtrics/client.py`
+- `tap_qualtrics/streams/abstracts.py`
+- `tap_qualtrics/sync.py` (bookmark/sync progression logic)
+
+### Live tap-tester Stream Selection
+
+`tests/base.py` defines tier membership, CircleCI shard groups, and
+`_TEST_STREAM_SUITES`. A live suite tests the intersection of its representatives,
+the selected tier, and the selected shard, after account exclusions. An empty
+intersection is an explicit unittest skip **before** connection or discovery
+setup, not a passing test with no assertions. Suite setup logs selected and
+omitted streams.
+
+| Suite | Coverage policy |
+| --- | --- |
+| Discovery | Every stream in the existing tier/shard; unchanged. |
+| All fields | Every stream in the existing tier/shard; distinct schemas are not interchangeable. |
+| Automatic fields | `users` represents the shared full-table field-selection path used by `groups`, `audit_events_types`, `libraries`, and `directories`. `surveys` represents the generic incremental path also used by `erasure_requests`. Keep directory children, nested contacts, survey details/questions, distributions, and response exports because their traversal, keys, or sync implementations differ. |
+| Bookmark | `mailing_lists` retains the two-sync bookmark test, only in its owning shard. Other incremental paths retain interrupted-sync coverage. |
+| Interrupted sync | Only incremental representatives: `surveys`, `mailing_lists`, `segments`, `survey_definitions`, `survey_questions`, `survey_response_export`, and `distributions`. Full-table streams have no resumable bookmark; `erasure_requests` shares the generic incremental implementation. State is built from the current shard's selected streams. |
+| Pagination | `users`, `surveys`, and `mailing_lists` cover full-table, incremental, and directory-child pagination. `groups` uses the same full-table pagination implementation as `users`. Existing multi-page request and duplicate-record assertions remain required. |
+| Start date | `surveys`, `mailing_lists`, `survey_questions`, `survey_response_export`, `distributions`, and `erasure_requests`. `segments` and `survey_definitions` use the separate `ChildBaseStream` cursor path, which does not initialize its bookmark from config start date; keep their interrupted-sync coverage instead of claiming start-date coverage. |
+| Contract consistency | All registry streams, schema files, and metadata; never sampled or excluded. Offline replay and live schema-contract selections are unchanged. |
+
+These policies apply to both PR and nightly tiers without expanding either tier.
+They reduce redundant syncs, not the scope of the tap's discovery implementation:
+each discovery still probes API access and builds dynamic export schemas.
+Live checks still require suitably seeded data, including enough records to
+exercise pagination. Dynamic export catalog names and account permissions must
+match the existing integration expectations.
+
+Generate the coverage report with:
+
+```text
+python scripts/generate_stream_test_matrix.py
+```
+
+Suite columns show nightly coverage across all shards; intersect with
+`in_pr_tier` for PR coverage.
+
+### Stream Contract Tests (Recorded API Fixtures)
+
+The repository includes contract tests that replay sanitized, recorded Qualtrics API
+responses through the real discovery + `sync()` flow.
+
+Record fixtures from live API:
+
+```text
+python scripts/record_contract_fixtures.py --config ./config.json
+```
+
+Replay recorded fixtures offline (no live API required):
+
+```text
+python -m pytest tests/contracts/test_stream_contract_replay.py -q
+```
+
+Enforce fixture coverage for all static streams in registry:
+
+```text
+ENFORCE_CONTRACT_FIXTURE_COVERAGE=1 python -m pytest tests/contracts/test_stream_contract_replay.py -q
+```
+
+Nightly live schema compatibility check (live credentials required):
+
+```text
+QUALTRICS_CONTRACT_CONFIG=./config.json python -m pytest tests/contracts/test_live_schema_contract.py -q -m live_contract
+```
+
+Optional stream subset for live checks:
+
+```text
+QUALTRICS_LIVE_CONTRACT_STREAMS=surveys,users,mailing_lists
+```
+
 ### Dynamic Export Discovery
 
 The tap includes export-based streams whose schema is not fixed ahead of time. In particular:
