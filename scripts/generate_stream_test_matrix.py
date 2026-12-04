@@ -46,6 +46,15 @@ def _stream_exclusions(class_node):
     return exclusions
 
 
+def _suite_assignments(class_node):
+    for node in class_node.body:
+        if (isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "_TEST_STREAM_SUITES"):
+            return ast.literal_eval(node.value)
+    raise ValueError("Suite assignment _TEST_STREAM_SUITES not found")
+
+
 def _extract_metadata(base_path):
     module = ast.parse(base_path.read_text(encoding="utf-8"))
     cls = _get_class(module, "QualtricsBaseTest")
@@ -68,37 +77,32 @@ def _extract_metadata(base_path):
     pr_tier = _set_assignment(cls, "_STREAMS_FOR_TESTING_PR")
     nightly_tier = _set_assignment(cls, "_STREAMS_FOR_TESTING_NIGHTLY")
     exclusions = _stream_exclusions(cls)
+    suites = _suite_assignments(cls)
 
-    return stream_metadata, pr_tier, nightly_tier, exclusions
+    return stream_metadata, pr_tier, nightly_tier, exclusions, suites
 
 
-def _rows(stream_metadata, pr_tier, nightly_tier, exclusions):
+def _rows(stream_metadata, pr_tier, nightly_tier, exclusions, suites):
     effective_pr = pr_tier - exclusions
     effective_nightly = nightly_tier - exclusions
+    suite_streams = {
+        suite: effective_nightly if representatives is None
+        else effective_nightly.intersection(representatives)
+        for suite, representatives in suites.items()
+    }
 
-    no_ticket = {"tickets"}
-    no_interrupted = {"users", "groups", "tickets"}
-    pagination_streams = {"users", "groups", "surveys", "mailing_lists"}
     auth_negative_streams = {"users", "surveys"}
-    bookmark_streams = {"mailing_lists"}
 
     rows = []
     for stream in sorted(stream_metadata):
         in_pr = stream in effective_pr
         in_nightly = stream in effective_nightly
-        obeys_start_date = stream_metadata[stream]["obeys_start_date"]
-
         row = {
             "stream": stream,
             "in_pr_tier": in_pr,
             "in_nightly_tier": in_nightly,
-            "discovery": in_nightly,
-            "all_fields": in_nightly and stream not in no_ticket,
-            "automatic_fields": in_nightly and stream not in no_ticket,
-            "interrupted_sync": in_nightly and stream not in no_interrupted,
-            "pagination": in_nightly and stream in pagination_streams,
-            "bookmark": in_nightly and stream in bookmark_streams,
-            "start_date": in_nightly and obeys_start_date,
+            **{suite: stream in selected for suite, selected in suite_streams.items()},
+            "contract_consistency": True,
             "auth_config_negative": stream in auth_negative_streams,
             "contract_replay": True,
             "live_contract": True,
@@ -124,7 +128,12 @@ def _write_markdown(path, rows, columns):
 
     with path.open("w", encoding="utf-8") as handle:
         handle.write("# Per-stream test matrix\n\n")
-        handle.write("Generated from `tests/base.py` and integration test scope conventions.\n\n")
+        handle.write("Generated from the tier and suite selections in `tests/base.py`.\n\n")
+        handle.write(
+            "Suite columns show nightly coverage across all shards; PR coverage is "
+            "their intersection with `in_pr_tier`. Contract consistency checks every "
+            "registry stream. Replay/live contract columns retain their existing scope.\n\n"
+        )
         handle.write("| " + " | ".join(columns) + " |\n")
         handle.write("| " + " | ".join(["---"] * len(columns)) + " |\n")
         for row in rows:
@@ -139,8 +148,7 @@ def main():
     output_dir = repo_root / "test_output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    stream_metadata, pr_tier, nightly_tier, exclusions = _extract_metadata(base_path)
-    rows = _rows(stream_metadata, pr_tier, nightly_tier, exclusions)
+    rows = _rows(*_extract_metadata(base_path))
 
     columns = [
         "stream",
@@ -153,6 +161,7 @@ def main():
         "pagination",
         "bookmark",
         "start_date",
+        "contract_consistency",
         "auth_config_negative",
         "contract_replay",
         "live_contract",

@@ -1,22 +1,17 @@
 from datetime import UTC, datetime, timedelta
 
-from base import QualtricsBaseTest
+from base import QualtricsBaseTest, StreamSelectionMixin
 from tap_tester import connections, runner
 
 
-class QualtricsStartDateTest(QualtricsBaseTest):
+class QualtricsStartDateTest(StreamSelectionMixin, QualtricsBaseTest):
     """Custom start-date test to keep setup and assertions in one pass."""
+
+    TEST_SUITE = "start_date"
 
     @staticmethod
     def name():
         return "tap_tester_qualtrics_start_date_test"
-
-    def streams_to_test(self):
-        selected = self.expected_stream_names()
-        return {
-            stream for stream in selected
-            if self.expected_replication_method(stream) == self.INCREMENTAL
-        }
 
     @property
     def start_date_1(self):

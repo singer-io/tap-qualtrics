@@ -1,8 +1,30 @@
 import os
 from typing import ClassVar
 
-from tap_tester import menagerie, runner
+from tap_tester import LOGGER, menagerie, runner
 from tap_tester.base_suite_tests.base_case import BaseCase
+
+
+class StreamSelectionMixin:
+    """Apply suite selection before tap-tester performs any live setup."""
+
+    def streams_to_test(self):
+        return self.streams_for_test(self.TEST_SUITE)
+
+    def setUp(self, *args, **kwargs):
+        streams = self.streams_to_test()
+        if not streams:
+            self.skipTest(
+                f"No {self.TEST_SUITE} representatives in tier '{self.stream_test_tier()}', "
+                f"group '{os.getenv('TAP_QUALTRICS_TEST_STREAM_GROUP', 'all')}'."
+            )
+        LOGGER.info(
+            "Suite %s: testing %s; omitted from this shard: %s",
+            self.TEST_SUITE,
+            sorted(streams),
+            sorted(self.expected_stream_names() - streams),
+        )
+        super().setUp(*args, **kwargs)
 
 
 class QualtricsBaseTest(BaseCase):
@@ -453,6 +475,56 @@ class QualtricsBaseTest(BaseCase):
             'erasure_requests',
         },
     }
+
+    # None preserves tier-wide schema coverage; sync suites retain distinct
+    # traversal, cursor, and export implementations rather than similar JSON.
+    _TEST_STREAM_SUITES: ClassVar = {
+        'discovery': None,
+        'all_fields': None,
+        'automatic_fields': {
+            'users',
+            'surveys',
+            'mailing_lists',
+            'mailing_list_contacts',
+            'segments',
+            'survey_definitions',
+            'survey_questions',
+            'survey_response_export',
+            'distributions',
+        },
+        'bookmark': {'mailing_lists'},
+        'interrupted_sync': {
+            'surveys',
+            'mailing_lists',
+            'segments',
+            'survey_definitions',
+            'survey_questions',
+            'survey_response_export',
+            'distributions',
+        },
+        'pagination': {'users', 'surveys', 'mailing_lists'},
+        'start_date': {
+            'surveys',
+            'mailing_lists',
+            'survey_questions',
+            'survey_response_export',
+            'distributions',
+            'erasure_requests',
+        },
+    }
+
+    @classmethod
+    def streams_for_test(cls, suite):
+        if suite not in cls._TEST_STREAM_SUITES:
+            raise ValueError(f"Unknown test suite '{suite}'")
+        selected = cls.expected_stream_names()
+        representatives = cls._TEST_STREAM_SUITES[suite]
+        if representatives is None:
+            return selected
+        unknown = representatives.difference(cls.expected_metadata())
+        if unknown:
+            raise ValueError(f"Unknown representatives for {suite}: {sorted(unknown)}")
+        return selected.intersection(representatives)
 
     @classmethod
     def stream_test_tier(cls):
