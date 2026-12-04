@@ -12,13 +12,7 @@ class QualtricsInterruptedSyncTest(InterruptedSyncTest, QualtricsBaseTest):
         return "tap_tester_qualtrics_interrupted_sync_test"
 
     def streams_to_test(self):
-        streams_to_exclude = {
-            # Unsupported Full-Table Streams
-            'users',
-            'groups',
-            'tickets',
-        }
-        return self.expected_stream_names().difference(streams_to_exclude)
+        return self.expected_stream_names()
 
 
     def manipulate_state(self):

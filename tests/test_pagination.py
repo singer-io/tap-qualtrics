@@ -3,24 +3,51 @@ from base import QualtricsBaseTest
 
 
 class QualtricsPaginationTest(QualtricsBaseTest):
-    """Custom pagination test — one sync, two focused assertions.
+    """Compare baseline and small-page syncs against stable live account data."""
 
-    Assertions:
-      1. No duplicate records (by primary key) in any tested stream.
-      2. For streams where record count exceeds the API page limit,
-         confirm pagination actually occurred.
-    """
+    BASELINE_PAGE_SIZE = 50
+    PAGINATION_PAGE_SIZE = 1
+
+    def get_properties(self, original: bool = True):
+        properties = super().get_properties(original)
+        properties["page_size"] = (
+            self.BASELINE_PAGE_SIZE if original else self.PAGINATION_PAGE_SIZE
+        )
+        return properties
 
     @staticmethod
     def name():
         return "tap_tester_qualtrics_pagination_test"
 
     def streams_to_test(self):
-        return self.expected_stream_names()
+        return {"surveys"}
 
     def test_pagination(self):
-        """Verify no duplicate records and that pagination works when data exceeds page size."""
-        conn_id = connections.ensure_connection(self)
+        """Verify smaller pages preserve every baseline primary key exactly once."""
+        baseline = self._sync_primary_keys(original_properties=True)
+        baseline_counts = {
+            stream: len(baseline[stream]) for stream in self.streams_to_test()
+        }
+        self.assertTrue(
+            any(count > self.PAGINATION_PAGE_SIZE for count in baseline_counts.values()),
+            "Pagination test requires a stable selected stream with at least "
+            "2 records so the small-page sync must require multiple pages. "
+            f"Baseline record counts: {baseline_counts}",
+        )
+
+        paginated = self._sync_primary_keys(original_properties=False)
+        for stream in self.streams_to_test():
+            with self.subTest(stream=stream):
+                self.assertSetEqual(
+                    baseline[stream], paginated[stream],
+                    msg=f"'{stream}' returned different primary keys with smaller pages; "
+                    "records were lost or the live account changed between syncs",
+                )
+
+    def _sync_primary_keys(self, original_properties):
+        conn_id = connections.ensure_connection(
+            self, original_properties=original_properties
+        )
 
         found_catalogs = self.run_and_verify_check_mode(conn_id)
         test_catalogs = [c for c in found_catalogs
@@ -29,9 +56,10 @@ class QualtricsPaginationTest(QualtricsBaseTest):
 
         self.select_all_streams_and_fields(conn_id, test_catalogs)
 
-        record_count_by_stream = self.run_and_verify_sync_mode(conn_id)
+        self.run_and_verify_sync_mode(conn_id)
         synced_records = runner.get_records_from_target_output()
 
+        primary_keys = {}
         for stream in self.streams_to_test():
             with self.subTest(stream=stream):
                 upserts = [
@@ -46,11 +74,5 @@ class QualtricsPaginationTest(QualtricsBaseTest):
                 self.assertEqual(
                     len(pk_tuples), len(set(pk_tuples)),
                     msg=f"Duplicate records found in '{stream}'")
-
-                # If record count exceeds the page limit, pagination was exercised.
-                page_limit = self.expected_page_size(stream)
-                record_count = record_count_by_stream.get(stream, 0)
-                if record_count > page_limit:
-                    self.assertGreater(
-                        record_count, page_limit,
-                        msg=f"'{stream}' has {record_count} records but page limit is {page_limit}")
+                primary_keys[stream] = set(pk_tuples)
+        return primary_keys
