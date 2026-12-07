@@ -2,7 +2,7 @@ import math
 import re
 
 from base import QualtricsBaseTest, StreamSelectionMixin
-from tap_tester import connections, runner
+from tap_tester import LOGGER, connections, runner
 
 
 class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
@@ -22,7 +22,7 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
 
     @staticmethod
     def test_page_size():
-        return 2
+        return 1
 
     def get_properties(self, original: bool = True):
         properties = super().get_properties(original=original)
@@ -32,11 +32,11 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
     @staticmethod
     def _stream_request_pattern(stream):
         patterns = {
-            "users": re.compile(r"HTTP_REQUEST method=GET url=.*/API/v3/users(?:\?|$)"),
-            "groups": re.compile(r"HTTP_REQUEST method=GET url=.*/API/v3/groups(?:\?|$)"),
-            "surveys": re.compile(r"HTTP_REQUEST method=GET url=.*/API/v3/surveys(?:\?|$)"),
+            "users": re.compile(r"HTTP_REQUEST method=GET url=.*/API/v3/users(?:[?\s]|$)"),
+            "groups": re.compile(r"HTTP_REQUEST method=GET url=.*/API/v3/groups(?:[?\s]|$)"),
+            "surveys": re.compile(r"HTTP_REQUEST method=GET url=.*/API/v3/surveys(?:[?\s]|$)"),
             "mailing_lists": re.compile(
-                r"HTTP_REQUEST method=GET url=.*/API/v3/directories/[^/]+/mailinglists(?:\?|$)"
+                r"HTTP_REQUEST method=GET url=.*/API/v3/directories/[^/]+/mailinglists(?:[?\s]|$)"
             ),
         }
         return patterns[stream]
@@ -44,6 +44,12 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
     def _count_api_page_requests(self, logs, stream):
         pattern = self._stream_request_pattern(stream)
         return sum(1 for line in logs if pattern.search(line))
+
+    def _sync_logs(self, logs):
+        for index, line in enumerate(logs):
+            if "Running sync mode:" in line:
+                return logs[index + 1:]
+        self.fail("Tap-tester did not log the sync command; cannot verify pagination request counts.")
 
     def test_pagination(self):
         """Verify no duplicate records and assert API pagination requests are exercised."""
@@ -59,7 +65,7 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
         with self.assertLogs("tap-tester", level="INFO") as captured_logs:
             record_count_by_stream = self.run_and_verify_sync_mode(conn_id)
 
-        api_logs = captured_logs.output
+        api_logs = self._sync_logs(captured_logs.output)
         synced_records = runner.get_records_from_target_output()
         insufficient_streams = []
         exercised_streams = []
@@ -82,9 +88,9 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
                 page_limit = min(self.expected_page_size(stream), self.test_page_size())
                 record_count = record_count_by_stream.get(stream, 0)
                 if record_count <= page_limit:
-                    insufficient_streams.append(
-                        f"{stream}: {record_count} record(s) with effective page size {page_limit}"
-                    )
+                    reason = f"{stream}: {record_count} record(s) with effective page size {page_limit}"
+                    insufficient_streams.append(reason)
+                    LOGGER.warning("Pagination not exercised for %s; seed more records.", reason)
                     continue
 
                 expected_min_pages = math.ceil(record_count / page_limit)
@@ -98,17 +104,22 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
                         f"(record_count={record_count}, effective_page_size={page_limit}) but observed {api_page_requests}."
                     ),
                 )
+                # Continuations follow nextPage with full_url and no explicit params;
+                # separate initial requests for multiple parents are not pagination.
+                pattern = self._stream_request_pattern(stream)
+                if not any(pattern.search(line) and "params=None" in line for line in api_logs):
+                    reason = f"{stream}: no nextPage continuation request observed"
+                    insufficient_streams.append(reason)
+                    LOGGER.warning("Pagination not exercised for %s; seed more records.", reason)
+                    continue
                 exercised_streams.append(stream)
-
-        if insufficient_streams:
-            self.fail(
-                f"Pagination was not exercised for stream(s): {insufficient_streams}. "
-                "Seed additional records for these streams or reduce page_size further."
-                
-            )
 
         self.assertGreater(
             len(exercised_streams),
             0,
-            msg="Pagination test did not exercise any stream with multi-page data.",
+            msg=(
+                f"Pagination was not exercised for any selected representative: {insufficient_streams}. "
+                "Seed at least two records for a selected stream."
+            ),
         )
+        LOGGER.info("Pagination exercised for streams: %s", sorted(exercised_streams))

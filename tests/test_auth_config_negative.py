@@ -24,10 +24,10 @@ class QualtricsAuthConfigNegativeIntegrationTest(QualtricsBaseTest):
             credential_overrides=credential_overrides,
             property_overrides=property_overrides,
         )
-        with self.assertRaises(Exception) as context:
+        with self.assertLogs("tap-tester", level="INFO") as logs, self.assertRaises(Exception) as context:
             conn_id = connections.ensure_connection(self, original_properties=False)
             self.run_and_verify_check_mode(conn_id)
-        return str(context.exception)
+        return str(context.exception) + "\n" + "\n".join(logs.output)
 
     def _run_sync_expect_failure(self, credential_overrides=None, property_overrides=None):
         self.set_test_config_overrides(
@@ -42,9 +42,9 @@ class QualtricsAuthConfigNegativeIntegrationTest(QualtricsBaseTest):
         ]
         self.select_all_streams_and_fields(conn_id, test_catalogs)
 
-        with self.assertRaises(Exception) as context:
+        with self.assertLogs("tap-tester", level="INFO") as logs, self.assertRaises(Exception) as context:
             self.run_and_verify_sync_mode(conn_id)
-        return str(context.exception)
+        return str(context.exception) + "\n" + "\n".join(logs.output)
 
     def test_client_credentials_bad_credentials(self):
         message = self._run_check_expect_failure(

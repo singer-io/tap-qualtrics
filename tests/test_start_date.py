@@ -1,7 +1,8 @@
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 
 from base import QualtricsBaseTest, StreamSelectionMixin
-from tap_tester import connections, runner
+from tap_tester import LOGGER, connections, runner
 
 
 class QualtricsStartDateTest(StreamSelectionMixin, QualtricsBaseTest):
@@ -13,12 +14,12 @@ class QualtricsStartDateTest(StreamSelectionMixin, QualtricsBaseTest):
     def name():
         return "tap_tester_qualtrics_start_date_test"
 
-    @property
+    @cached_property
     def start_date_1(self):
         now = datetime.now(UTC)
         return (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    @property
+    @cached_property
     def start_date_2(self):
         now = datetime.now(UTC)
         return (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -38,7 +39,8 @@ class QualtricsStartDateTest(StreamSelectionMixin, QualtricsBaseTest):
         # Use direct selection to keep runtime close to the pagination test pattern.
         self.select_all_streams_and_fields(conn_id, test_catalogs)
 
-        record_count_by_stream = self.run_and_verify_sync_mode(conn_id)
+        # Verify exit codes and emitted records without requiring a nonempty date window.
+        record_count_by_stream = self.run_sync_mode(conn_id)
         synced_messages_by_stream = runner.get_records_from_target_output()
         return record_count_by_stream, synced_messages_by_stream
 
@@ -103,9 +105,10 @@ class QualtricsStartDateTest(StreamSelectionMixin, QualtricsBaseTest):
                     if record.get(expected_replication_key)
                 }
 
-                if not replication_dates_1:
-                    skipped_no_data.append(stream)
-                    continue
+                self.assertTrue(
+                    replication_dates_1,
+                    msg=f"Stream '{stream}' emitted records without a replication-key value.",
+                )
 
                 if stream_obeys_start_date:
                     for replication_date in replication_dates_1:
@@ -163,6 +166,9 @@ class QualtricsStartDateTest(StreamSelectionMixin, QualtricsBaseTest):
                         self.assertSetEqual(primary_keys_sync_1, primary_keys_sync_2)
 
                 validated_streams.add(stream)
+
+        if skipped_no_data:
+            LOGGER.warning("Start-date window contained no records for: %s", sorted(skipped_no_data))
 
         if not validated_streams:
             self.skipTest(

@@ -586,8 +586,8 @@ class QualtricsBaseTest(BaseCase):
 
         return selected
 
-    @staticmethod
-    def get_credentials():
+    @classmethod
+    def get_credentials(cls):
         """Authentication information for the test account."""
         credentials_dict = {}
         creds = {
@@ -604,7 +604,7 @@ class QualtricsBaseTest(BaseCase):
         for cred, env_var in creds.items():
             credentials_dict[cred] = os.getenv(env_var)
 
-        overrides = getattr(QualtricsBaseTest, "_credential_overrides", None) or {}
+        overrides = getattr(cls, "_credential_overrides", None) or {}
         for key, value in overrides.items():
             if value is None:
                 credentials_dict.pop(key, None)
@@ -626,10 +626,6 @@ class QualtricsBaseTest(BaseCase):
             else:
                 return_value[key] = value
 
-        if original:
-            return return_value
-
-        return_value["start_date"] = self.start_date
         return return_value
 
     @classmethod

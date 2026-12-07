@@ -281,9 +281,9 @@ omitted streams.
 | Automatic fields | `users` represents the shared full-table field-selection path used by `groups`, `audit_events_types`, `libraries`, and `directories`. `surveys` represents the generic incremental path also used by `erasure_requests`. Keep directory children, nested contacts, survey details/questions, distributions, and response exports because their traversal, keys, or sync implementations differ. |
 | Bookmark | `mailing_lists` retains the two-sync bookmark test, only in its owning shard. Other incremental paths retain interrupted-sync coverage. |
 | Interrupted sync | Only incremental representatives: `surveys`, `mailing_lists`, `segments`, `survey_definitions`, `survey_questions`, `survey_response_export`, and `distributions`. Full-table streams have no resumable bookmark; `erasure_requests` shares the generic incremental implementation. State is built from the current shard's selected streams. |
-| Pagination | `users`, `surveys`, and `mailing_lists` cover full-table, incremental, and directory-child pagination. `groups` uses the same full-table pagination implementation as `users`. Existing multi-page request and duplicate-record assertions remain required. |
+| Pagination | `users`, `surveys`, and `mailing_lists` cover full-table, incremental, and directory-child pagination. `groups` uses the same full-table pagination implementation as `users`. Page size is 1. Under-seeded streams are logged, while at least one selected representative must exercise multiple pages. Request counts include only sync logs, not discovery, and require an actual `nextPage` continuation. Duplicate-record assertions remain required. |
 | Start date | `surveys`, `mailing_lists`, `survey_questions`, `survey_response_export`, `distributions`, and `erasure_requests`. `segments` and `survey_definitions` use the separate `ChildBaseStream` cursor path, which does not initialize its bookmark from config start date; keep their interrupted-sync coverage instead of claiming start-date coverage. |
-| Contract consistency | All registry streams, schema files, and metadata; never sampled or excluded. Offline replay and live schema-contract selections are unchanged. |
+| Contract consistency | All tap registry streams, schema files, and `get_schemas()` output; never sampled or excluded. These offline tests live in `tests/unittests/test_stream_contract_consistency.py` and run in the quality job's tap environment. Offline replay and live schema-contract selections are unchanged. |
 
 These policies apply to both PR and nightly tiers without expanding either tier.
 They reduce redundant syncs, not the scope of the tap's discovery implementation:
@@ -291,6 +291,20 @@ each discovery still probes API access and builds dynamic export schemas.
 Live checks still require suitably seeded data, including enough records to
 exercise pagination. Dynamic export catalog names and account permissions must
 match the existing integration expectations.
+
+Start-date checks use stable three-day/one-day boundaries for each test instance.
+Successful empty syncs are permitted in those windows; a test with no data in
+either window is explicitly skipped, rather than reported as passing.
+Nonzero tap/target exit codes and malformed emitted records still fail.
+
+Negative auth/config tests apply overrides on the concrete test subclass and
+preserve removed or invalid configuration values in both property getter modes.
+They require a backend failure and the expected tap diagnostic from captured logs;
+a generic orchestration error alone does not satisfy the assertion.
+
+Unit tests check the tap's own functions and resources, not tap-tester suite
+selection, config plumbing, or CI matrix generation. Live integration checks
+remain in the top-level `tests` directory.
 
 Generate the coverage report with:
 
