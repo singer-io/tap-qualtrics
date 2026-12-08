@@ -187,7 +187,11 @@ jobs:
             export TAP_QUALTRICS_TEST_STREAM_TIER="<< parameters.stream_tier >>"
             export TAP_QUALTRICS_TEST_STREAM_GROUP="<< parameters.stream_group >>"
             source /usr/local/share/virtualenvs/tap-tester/bin/activate
-            run-test --tap=tap-qualtrics tests
+            python -m unittest discover -s tests/wrapper_checks -p 'test_discovery_cache_wrapper.py'
+            export TAP_QUALTRICS_REAL_TAP_PATH="/usr/local/share/virtualenvs/tap-qualtrics/bin/tap-qualtrics"
+            export TAP_QUALTRICS_DISCOVERY_CACHE_DIR="$(mktemp -d)"
+            chmod +x tests/discovery_cache_wrapper.py
+            run-test --tap="$PWD/tests/discovery_cache_wrapper.py" tests
       - when:
           condition: << parameters.notify_on_fail >>
           steps:
