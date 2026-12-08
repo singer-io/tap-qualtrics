@@ -284,7 +284,7 @@ policy or suite-level empty-shard skip.
 | Contract consistency | All tap registry streams, schema files, and `get_schemas()` output; never sampled or excluded. These offline tests live in `tests/unittests/test_stream_contract_consistency.py` and run in the quality job's tap environment. Offline replay and live schema-contract selections are unchanged. |
 
 PR and nightly tier membership and CircleCI shard groups are unchanged.
-Each discovery still probes API access and builds dynamic export schemas.
+Uncached discovery still probes API access and builds dynamic export schemas.
 Live checks still require suitably seeded data, including enough records to
 exercise pagination. Dynamic export catalog names and account permissions must
 match the existing integration expectations.
@@ -302,6 +302,36 @@ a generic orchestration error alone does not satisfy the assertion.
 Unit tests check the tap's own functions and resources, not tap-tester suite
 selection, config plumbing, or CI matrix generation. Live integration checks
 remain in the top-level `tests` directory.
+
+### Job-local Discovery Cache
+
+CircleCI runs tap-tester through `tests/discovery_cache_wrapper.py`, without
+changing the installed tap or tap-tester. The wrapper caches successful discovery
+catalogs in a private temporary directory for the current integration job.
+Identical configurations reuse the catalog even if the config file path or JSON
+formatting changes. Changed credentials, start dates, page sizes, or other config
+values get separate entries. Failed discovery is never cached, so negative tests
+still execute against their modified configuration.
+
+Syncs and checks without `--discover` always run the real tap. Connection IDs,
+bookmark state, and field selection remain under tap-tester's control; only the
+raw discovery output is reused. Logs report `DISCOVERY_CACHE hit` or `miss`, and
+uncached tap diagnostics remain streamed to CI. Catalogs remain a snapshot:
+provider-side schema or permission changes during a job are not rechecked for
+an identical configuration. No cache is shared across CircleCI jobs.
+
+For local use, make the wrapper executable and set
+`TAP_QUALTRICS_REAL_TAP_PATH` to the real tap executable and
+`TAP_QUALTRICS_DISCOVERY_CACHE_DIR` to a new private temporary directory. Pass the
+wrapper's path to `run-test --tap=...`; `run-test` sets `STITCH_TAP_PATH` itself.
+Do not point the real-tap variable back at the wrapper.
+
+Wrapper checks live outside `tests/unittests` and run separately, without API
+credentials:
+
+```text
+python -m unittest discover -s tests/wrapper_checks -p test_discovery_cache_wrapper.py
+```
 
 Generate the coverage report with:
 
