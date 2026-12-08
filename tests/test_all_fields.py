@@ -1,4 +1,4 @@
-from base import QualtricsBaseTest, StreamSelectionMixin
+from base import QualtricsBaseTest
 from tap_tester.base_suite_tests.all_fields_test import AllFieldsTest
 
 KNOWN_MISSING_FIELDS = {
@@ -6,16 +6,26 @@ KNOWN_MISSING_FIELDS = {
 }
 
 
-class QualtricsAllFields(StreamSelectionMixin, AllFieldsTest, QualtricsBaseTest):
+class QualtricsAllFields(AllFieldsTest, QualtricsBaseTest):
     """Ensure running the tap with all streams and fields selected results in
     the replication of all fields."""
 
     MISSING_FIELDS = KNOWN_MISSING_FIELDS
-    TEST_SUITE = "all_fields"
 
     @staticmethod
     def name():
         return "tap_tester_qualtrics_all_fields_test"
+
+    def streams_to_test(self):
+        selected = self.expected_stream_names()
+        exclusions = {
+            stream: reason
+            for stream, reason in {
+                'tickets': 'Ticket fields are not consistently selectable in the shared integration account.',
+            }.items()
+            if stream in selected
+        }
+        return self.apply_stream_exclusions(selected, exclusions)
 
     def test_emitted_records_only_contain_catalog_fields(self):
         """Fail when API-emitted top-level fields are missing from catalog/schema selection."""

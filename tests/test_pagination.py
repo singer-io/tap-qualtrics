@@ -1,11 +1,11 @@
 import math
 import re
 
-from base import QualtricsBaseTest, StreamSelectionMixin
+from base import QualtricsBaseTest
 from tap_tester import LOGGER, connections, runner
 
 
-class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
+class QualtricsPaginationTest(QualtricsBaseTest):
     """Custom pagination test — one sync, two focused assertions.
 
     Assertions:
@@ -14,8 +14,6 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
          confirm pagination actually occurred.
     """
 
-    TEST_SUITE = "pagination"
-
     @staticmethod
     def name():
         return "tap_tester_qualtrics_pagination_test"
@@ -23,6 +21,9 @@ class QualtricsPaginationTest(StreamSelectionMixin, QualtricsBaseTest):
     @staticmethod
     def test_page_size():
         return 1
+
+    def streams_to_test(self):
+        return self.expected_stream_names().intersection({"users", "groups", "surveys", "mailing_lists"})
 
     def get_properties(self, original: bool = True):
         properties = super().get_properties(original=original)

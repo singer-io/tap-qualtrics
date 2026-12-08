@@ -1,8 +1,8 @@
-from base import QualtricsBaseTest, StreamSelectionMixin
+from base import QualtricsBaseTest
 from tap_tester import connections, menagerie, runner
 
 
-class QualtricsBookMarkTest(StreamSelectionMixin, QualtricsBaseTest):
+class QualtricsBookMarkTest(QualtricsBaseTest):
     """Custom bookmark test for mailing_lists (INCREMENTAL stream).
 
     Runs two syncs and asserts:
@@ -16,17 +16,19 @@ class QualtricsBookMarkTest(StreamSelectionMixin, QualtricsBaseTest):
     STREAM = "mailing_lists"
     REPLICATION_KEY = "lastModifiedDate"
     INITIAL_BOOKMARK = "2026-01-01T00:00:00Z"
-    TEST_SUITE = "bookmark"
 
     @staticmethod
     def name():
         return "tap_tester_qualtrics_bookmark_test"
 
+    def streams_to_test(self):
+        return {self.STREAM}
+
     def test_bookmark(self):
         """Verify mailing_lists writes a bookmark and sync 2 respects it."""
         conn_id = connections.ensure_connection(self)
 
-        # Discovery verifies the tier; sync only selects the suite representative.
+        # Discovery — our override filters catalog to the 5 selected streams.
         found_catalogs = self.run_and_verify_check_mode(conn_id)
         test_catalogs = [c for c in found_catalogs
                          if c['stream_name'] in self.streams_to_test()]
