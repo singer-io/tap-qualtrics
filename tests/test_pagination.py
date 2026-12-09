@@ -1,3 +1,5 @@
+import io
+import logging
 import re
 
 from base import QualtricsBaseTest
@@ -63,10 +65,17 @@ class QualtricsPaginationTest(QualtricsBaseTest):
 
         self.select_all_streams_and_fields(conn_id, test_catalogs)
 
-        with self.assertLogs("tap-tester", level="INFO") as captured_logs:
+        captured_logs = io.StringIO()
+        handler = logging.StreamHandler(captured_logs)
+        logger = logging.getLogger("tap-tester")
+        logger.addHandler(handler)
+        try:
             record_count_by_stream = self.run_and_verify_sync_mode(conn_id)
+        finally:
+            logger.removeHandler(handler)
+            handler.close()
 
-        api_logs = self._sync_logs(captured_logs.output)
+        api_logs = self._sync_logs(captured_logs.getvalue().splitlines())
         synced_records = runner.get_records_from_target_output()
         insufficient_streams = []
         exercised_streams = []
