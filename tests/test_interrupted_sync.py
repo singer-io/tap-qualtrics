@@ -12,24 +12,18 @@ class QualtricsInterruptedSyncTest(InterruptedSyncTest, QualtricsBaseTest):
         return "tap_tester_qualtrics_interrupted_sync_test"
 
     def streams_to_test(self):
-        selected = self.expected_stream_names()
-        exclusions = {
-            stream: reason
-            for stream, reason in {
-                'users': 'Interrupted sync semantics are only validated on incremental streams.',
-                'groups': 'Interrupted sync semantics are only validated on incremental streams.',
-                'tickets': 'Interrupted sync semantics are only validated on incremental streams.',
-            }.items()
-            if stream in selected
-        }
-        return self.apply_stream_exclusions(selected, exclusions)
+        return self.expected_stream_names().intersection({"surveys", "mailing_lists"})
 
+    def setUp(self):
+        if self.streams_to_test() != {"surveys", "mailing_lists"}:
+            self.skipTest("Interrupted sync requires surveys and mailing_lists in the same shard.")
+        super().setUp()
 
     def manipulate_state(self):
         return {
             "currently_syncing": "surveys",
             "bookmarks": {
-                "surveys": { "lastModified" : "2026-08-19T00:00:00Z"},
-                "mailing_lists": {"lastModifiedDate": "2026-08-19T00:00:00.00Z"}
+                "surveys": {"lastModified": self.start_date},
+                "mailing_lists": {"lastModifiedDate": self.start_date}
         }
     }

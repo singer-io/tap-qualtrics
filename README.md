@@ -270,20 +270,26 @@ This mutation run focuses on:
 `tests/base.py` defines tier membership, CircleCI shard groups, and account
 exclusions. Each live suite uses the selected tier/shard and its own
 `streams_to_test()` implementation; there is no shared representative-stream
-policy or suite-level empty-shard skip.
+policy. Bookmark, interrupted-sync, and pagination checks explicitly skip shards
+that do not contain their required representatives.
 
 | Suite | Coverage policy |
 | --- | --- |
 | Discovery | Every stream in the existing tier/shard; unchanged. |
 | All fields | Every stream in the existing tier/shard; distinct schemas are not interchangeable. |
 | Automatic fields | Every selected stream except `tickets`. |
-| Bookmark | The existing two-sync test selects `mailing_lists` directly. |
-| Interrupted sync | Selected streams except `users`, `groups`, and `tickets`, with the original fixed interrupted state. |
-| Pagination | Selected `users`, `groups`, `surveys`, and `mailing_lists`. Page size is 1. Under-seeded streams are logged, while at least one selected stream must exercise multiple pages. Request counts include only sync logs, not discovery, and require an actual `nextPage` continuation. Duplicate-record assertions remain required. |
+| Bookmark | Two syncs of selected `mailing_lists`, requiring data in the first sync. |
+| Interrupted sync | `surveys` and `mailing_lists` together, with interrupted bookmarks seeded at the test start date. Other shards skip this suite. |
+| Pagination | Selected `libraries`, `surveys`, and `mailing_lists`. Page size is 1. Under-seeded streams or endpoints ignoring the requested size are logged, while at least one selected stream must exercise multiple pages. Request counts include only sync logs and require an actual continuation with empty parameters (`params={}`). Duplicate-record assertions remain required. |
 | Start date | Every selected stream whose expected replication method is `INCREMENTAL`. |
 | Contract consistency | All tap registry streams, schema files, and `get_schemas()` output; never sampled or excluded. These offline tests live in `tests/unittests/test_stream_contract_consistency.py` and run in the quality job's tap environment. Offline replay and live schema-contract selections are unchanged. |
 
-PR and nightly tier membership and CircleCI shard groups are unchanged.
+The recorded output contains three `libraries` and three `mailing_lists` records,
+but only one `users` and one `groups` record. PR coverage now includes `libraries`.
+PR core covers `users`, `groups`, `surveys`, and `libraries`, preserving incremental
+coverage for start-date and negative-config checks. PR stateful also includes
+`surveys` alongside `mailing_lists`. Nightly core includes `libraries` (moved from
+nightly catalog), so both core and stateful checks have seeded pagination candidates.
 Uncached discovery still probes API access and builds dynamic export schemas.
 Live checks still require suitably seeded data, including enough records to
 exercise pagination. Dynamic export catalog names and account permissions must

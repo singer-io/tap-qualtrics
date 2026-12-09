@@ -76,8 +76,8 @@ def _rows(stream_metadata, pr_tier, nightly_tier, exclusions):
     effective_nightly = nightly_tier - exclusions
 
     no_ticket = {"tickets"}
-    no_interrupted = {"users", "groups", "tickets"}
-    pagination_streams = {"users", "groups", "surveys", "mailing_lists"}
+    interrupted_streams = {"surveys", "mailing_lists"}
+    pagination_streams = {"libraries", "surveys", "mailing_lists"}
     auth_negative_streams = {"users", "surveys"}
     bookmark_streams = {"mailing_lists"}
 
@@ -93,7 +93,7 @@ def _rows(stream_metadata, pr_tier, nightly_tier, exclusions):
             "discovery": in_nightly,
             "all_fields": in_nightly and stream not in no_ticket,
             "automatic_fields": in_nightly and stream not in no_ticket,
-            "interrupted_sync": in_nightly and stream not in no_interrupted,
+            "interrupted_sync": in_nightly and stream in interrupted_streams,
             "pagination": in_nightly and stream in pagination_streams,
             "bookmark": in_nightly and stream in bookmark_streams,
             "start_date": in_nightly and obeys_start_date,

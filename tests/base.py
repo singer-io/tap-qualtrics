@@ -395,6 +395,7 @@ class QualtricsBaseTest(BaseCase):
         'tickets',
         'surveys',
         'mailing_lists',
+        'libraries',
     }
 
     # Nightly tier: broader coverage for higher confidence and cross-domain behavior.
@@ -426,8 +427,10 @@ class QualtricsBaseTest(BaseCase):
             'users',
             'groups',
             'surveys',
+            'libraries',
         },
         'pr-stateful': {
+            'surveys',
             'mailing_lists',
             'tickets',
         },
@@ -437,10 +440,10 @@ class QualtricsBaseTest(BaseCase):
             'surveys',
             'mailing_lists',
             'tickets',
+            'libraries',
         },
         'nightly-catalog': {
             'audit_events_types',
-            'libraries',
             'directories',
             'mailing_list_contacts',
             'segments',
