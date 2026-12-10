@@ -246,6 +246,143 @@ Command: python3 -m pytest -q tests/unittests
 Result: 622 passed, 2 subtests passed
 ```
 
+Branch-aware coverage gate:
+
+```text
+coverage run --branch -m pytest tests/unittests
+coverage report -m --fail-under=99
+```
+
+Targeted mutation testing (behavior strength checks):
+
+```text
+./scripts/run_mutation_tests.sh
+```
+
+This mutation run focuses on:
+
+- `tap_qualtrics/client.py`
+- `tap_qualtrics/streams/abstracts.py`
+- `tap_qualtrics/sync.py` (bookmark/sync progression logic)
+
+### Live tap-tester Stream Selection
+
+`tests/base.py` defines tier membership, CircleCI shard groups, and account
+exclusions. Each live suite uses the selected tier/shard and its own
+`streams_to_test()` implementation; there is no shared representative-stream
+policy. Bookmark, interrupted-sync, and pagination checks explicitly skip shards
+that do not contain their required representatives.
+
+| Suite | Coverage policy |
+| --- | --- |
+| Discovery | Every stream in the existing tier/shard; unchanged. |
+| All fields | Every stream in the existing tier/shard; distinct schemas are not interchangeable. |
+| Automatic fields | Every selected stream except `tickets`. |
+| Bookmark | Two syncs of selected `mailing_lists`, requiring data in the first sync. |
+| Interrupted sync | `surveys` and `mailing_lists` together, with interrupted bookmarks seeded at the test start date. Other shards skip this suite. |
+| Pagination | Selected `libraries`, `surveys`, and `mailing_lists`. Page size is 1. Under-seeded streams or endpoints ignoring the requested size are logged, while at least one selected stream must exercise multiple pages. Request counts include only sync logs and require an actual continuation with empty parameters (`params={}`). Duplicate-record assertions remain required. |
+| Start date | Every selected stream whose expected replication method is `INCREMENTAL`. |
+| Contract consistency | All tap registry streams, schema files, and `get_schemas()` output; never sampled or excluded. These offline tests live in `tests/unittests/test_stream_contract_consistency.py` and run in the quality job's tap environment. Offline replay and live schema-contract selections are unchanged. |
+
+The recorded output contains three `libraries` and three `mailing_lists` records,
+but only one `users` and one `groups` record. PR coverage now includes `libraries`.
+PR core covers `users`, `groups`, `surveys`, and `libraries`, preserving incremental
+coverage for start-date and negative-config checks. PR stateful also includes
+`surveys` alongside `mailing_lists`. Nightly core includes `libraries` (moved from
+nightly catalog), so both core and stateful checks have seeded pagination candidates.
+Uncached discovery still probes API access and builds dynamic export schemas.
+Live checks still require suitably seeded data, including enough records to
+exercise pagination. Dynamic export catalog names and account permissions must
+match the existing integration expectations.
+
+Start-date checks use stable three-day/one-day boundaries for each test instance.
+Successful empty syncs are permitted in those windows; a test with no data in
+either window is explicitly skipped, rather than reported as passing.
+Nonzero tap/target exit codes and malformed emitted records still fail.
+
+Negative auth/config tests apply overrides on the concrete test subclass and
+preserve removed or invalid configuration values in both property getter modes.
+They require a backend failure and the expected tap diagnostic from captured logs;
+a generic orchestration error alone does not satisfy the assertion.
+
+Unit tests check the tap's own functions and resources, not tap-tester suite
+selection, config plumbing, or CI matrix generation. Live integration checks
+remain in the top-level `tests` directory.
+
+### Job-local Discovery Cache
+
+CircleCI runs tap-tester through `tests/discovery_cache_wrapper.py`, without
+changing the installed tap or tap-tester. The wrapper caches successful discovery
+catalogs in a private temporary directory for the current integration job.
+Identical configurations reuse the catalog even if the config file path or JSON
+formatting changes. Changed credentials, start dates, page sizes, or other config
+values get separate entries. Failed discovery is never cached, so negative tests
+still execute against their modified configuration.
+
+Syncs and checks without `--discover` always run the real tap. Connection IDs,
+bookmark state, and field selection remain under tap-tester's control; only the
+raw discovery output is reused. Logs report `DISCOVERY_CACHE hit` or `miss`, and
+uncached tap diagnostics remain streamed to CI. Catalogs remain a snapshot:
+provider-side schema or permission changes during a job are not rechecked for
+an identical configuration. No cache is shared across CircleCI jobs.
+
+For local use, make the wrapper executable and set
+`TAP_QUALTRICS_REAL_TAP_PATH` to the real tap executable and
+`TAP_QUALTRICS_DISCOVERY_CACHE_DIR` to a new private temporary directory. Pass the
+wrapper's path to `run-test --tap=...`; `run-test` sets `STITCH_TAP_PATH` itself.
+Do not point the real-tap variable back at the wrapper.
+
+Wrapper checks live outside `tests/unittests` and run separately, without API
+credentials:
+
+```text
+python -m unittest discover -s tests/wrapper_checks -p test_discovery_cache_wrapper.py
+```
+
+Generate the coverage report with:
+
+```text
+python scripts/generate_stream_test_matrix.py
+```
+
+Suite columns show nightly coverage across all shards; intersect with
+`in_pr_tier` for PR coverage.
+
+### Stream Contract Tests (Recorded API Fixtures)
+
+The repository includes contract tests that replay sanitized, recorded Qualtrics API
+responses through the real discovery + `sync()` flow.
+
+Record fixtures from live API:
+
+```text
+python scripts/record_contract_fixtures.py --config ./config.json
+```
+
+Replay recorded fixtures offline (no live API required):
+
+```text
+python -m pytest tests/contracts/test_stream_contract_replay.py -q
+```
+
+Enforce fixture coverage for all static streams in registry:
+
+```text
+ENFORCE_CONTRACT_FIXTURE_COVERAGE=1 python -m pytest tests/contracts/test_stream_contract_replay.py -q
+```
+
+Nightly live schema compatibility check (live credentials required):
+
+```text
+QUALTRICS_CONTRACT_CONFIG=./config.json python -m pytest tests/contracts/test_live_schema_contract.py -q -m live_contract
+```
+
+Optional stream subset for live checks:
+
+```text
+QUALTRICS_LIVE_CONTRACT_STREAMS=surveys,users,mailing_lists
+```
+
 ### Dynamic Export Discovery
 
 The tap includes export-based streams whose schema is not fixed ahead of time. In particular:

@@ -22,13 +22,14 @@ class QualtricsBookMarkTest(QualtricsBaseTest):
         return "tap_tester_qualtrics_bookmark_test"
 
     def streams_to_test(self):
-        return {self.STREAM}
+        return self.expected_stream_names().intersection({self.STREAM})
 
     def test_bookmark(self):
         """Verify mailing_lists writes a bookmark and sync 2 respects it."""
+        if not self.streams_to_test():
+            self.skipTest("The current shard does not include mailing_lists.")
         conn_id = connections.ensure_connection(self)
 
-        # Discovery — our override filters catalog to the 5 selected streams.
         found_catalogs = self.run_and_verify_check_mode(conn_id)
         test_catalogs = [c for c in found_catalogs
                          if c['stream_name'] in self.streams_to_test()]
@@ -44,6 +45,7 @@ class QualtricsBookMarkTest(QualtricsBaseTest):
         self.run_sync_mode(conn_id)
         records_1 = self._upsert_records(runner.get_records_from_target_output())
         state_1 = menagerie.get_state(conn_id)
+        self.assertGreater(len(records_1), 0, "Seed mailing_lists data to exercise bookmarking.")
 
         # Verify a bookmark was written
         bookmark_1 = (state_1.get("bookmarks", {})
@@ -78,6 +80,11 @@ class QualtricsBookMarkTest(QualtricsBaseTest):
                              .get(self.STREAM, {})
                              .get(self.REPLICATION_KEY))
         self.assertIsNotNone(bookmark_2, "Sync 2 did not write a bookmark")
+        self.assertGreaterEqual(
+            self.parse_date(bookmark_2),
+            self.parse_date(bookmark_1),
+            msg=f"Bookmark moved backwards on sync 2: {bookmark_2!r} < {bookmark_1!r}",
+        )
 
     # -------------------------------------------------------------------------
 
