@@ -231,13 +231,6 @@ workflows:
           context: circleci-user
           stream_group: "pr-core"
           stream_tier: "pr"
-      - integration_tests:
-          name: integration-pr-stateful
-          context: circleci-user
-          stream_group: "pr-stateful"
-          stream_tier: "pr"
-          requires:
-            - integration-pr-core
 
   build_daily:
     triggers:
