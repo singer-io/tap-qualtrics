@@ -111,6 +111,20 @@ class TestApplyAccessChecks(unittest.TestCase):
 class TestDiscover(unittest.TestCase):
     """Tests for the discover() function."""
 
+    def test_directory_contacts_embedded_data_is_available(self):
+        from singer import metadata
+
+        entry = discover(client=None).get_stream("directories_contacts")
+        self.assertIn("embeddedData", entry.schema.to_dict()["properties"])
+        self.assertEqual(
+            metadata.get(
+                metadata.to_map(entry.metadata),
+                ("properties", "embeddedData"),
+                "inclusion",
+            ),
+            "available",
+        )
+
     def test_discover_without_client_skips_access_checks(self):
         with patch("tap_qualtrics.discover._apply_access_checks") as mock_check:
             catalog = discover(client=None)
