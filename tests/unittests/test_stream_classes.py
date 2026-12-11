@@ -1,7 +1,10 @@
 """Tests for specific stream get_records implementations that need coverage."""
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+from singer import Transformer, metadata
+
+from tap_qualtrics.discover import discover
 from tap_qualtrics.streams.directories_contacts import DirectoryContacts
 from tap_qualtrics.streams.distribution_links import DistributionLinks
 from tap_qualtrics.streams.libraries_survey_questions import LibrariesSurveyQuestions
@@ -47,6 +50,42 @@ class TestDirectoryContactsGetRecords(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["directoryId"], "DIR_1")
         self.assertEqual(records[0]["_directory_id"], "DIR_1")
+
+    def test_discovery_includes_embedded_data(self):
+        entry = discover(client=None).get_stream("directories_contacts")
+        self.assertIn("embeddedData", entry.schema.to_dict()["properties"])
+        self.assertEqual(
+            metadata.get(
+                metadata.to_map(entry.metadata),
+                ("properties", "embeddedData"),
+                "inclusion",
+            ),
+            "available",
+        )
+
+    def test_sync_preserves_embedded_data(self):
+        entry = discover(client=None).get_stream("directories_contacts")
+        for embedded_data in ({"region": "EMEA", "score": None}, {}, None):
+            with self.subTest(embedded_data=embedded_data):
+                stream = DirectoryContacts(client=_make_client(), catalog_entry=entry)
+                stream.mdata = metadata.write(stream.mdata, (), "selected", True)
+                stream.mdata = metadata.write(stream.mdata, (), "selected-by-default", True)
+                stream.client.get.return_value = {
+                    "result": {
+                        "elements": [{"contactId": "C1", "embeddedData": embedded_data}],
+                        "nextPage": None,
+                    }
+                }
+                with Transformer() as transformer, patch(
+                    "tap_qualtrics.streams.abstracts.write_record"
+                ) as write_record:
+                    count = stream.sync({}, transformer, parent_id={"directoryId": "DIR_1"})
+
+                self.assertEqual(count, 1)
+                write_record.assert_called_once_with(
+                    "directories_contacts",
+                    {"contactId": "C1", "directoryId": "DIR_1", "embeddedData": embedded_data},
+                )
 
 
 class TestDistributionLinksGetRecords(unittest.TestCase):
