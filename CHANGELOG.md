@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.4
+  * Preserve `directories_contacts.embeddedData`, including null field values. Existing connections require rediscovery to include the field.
+
 ## 1.0.3
   * Preserve survey response answer fields and their native JSON values, including fields absent from discovery samples.
   * Preserve `displayedFields` when it is absent or null in the discovery sample.[#8](https://github.com/singer-io/tap-qualtrics/pull/8)

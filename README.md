@@ -85,6 +85,8 @@ This tap:
 **[directories_contacts](https://api.qualtrics.com/d326cdc7e69ae-list-directory-contacts)** *(child of directories)*
 - Primary keys: `contactId`
 - Replication strategy: FULL_TABLE
+- Includes `embeddedData` as a nullable object with nullable string values.
+  Existing connections must rediscover the catalog to include this field.
 
 **[contact_transactions](https://api.qualtrics.com/4d20708240964-list-contact-transactions)** *(child of directories_contacts)*
 - Primary keys: `transactionId`
