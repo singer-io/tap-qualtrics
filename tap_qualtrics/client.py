@@ -78,12 +78,29 @@ def raise_for_error(response: requests.Response) -> None:
         response_json = response.json()
     except (ValueError, AttributeError):
         response_json = {}
+    if not isinstance(response_json, dict):
+        response_json = {}
     if response.status_code not in [200, 201, 204]:
+        meta = response_json.get("meta")
+        meta_error = meta.get("error") if isinstance(meta, dict) else None
+        error_code = None
         if response_json.get("error"):
             message = (
                 f"HTTP-error-code: {response.status_code}, "
                 f"Error: {response_json.get('error')}"
             )
+        elif isinstance(meta_error, dict) and meta_error.get("errorMessage"):
+            error_code = meta_error.get("errorCode")
+            message = (
+                f"HTTP-error-code: {response.status_code}, "
+                f"Error: {meta_error['errorMessage']} ({error_code})"
+            )
+            url = getattr(response, "url", None)
+            if isinstance(url, str) and url:
+                # Path only: query strings are not logged.
+                message += f", path: {urlsplit(url).path}"
+            if meta.get("requestId"):
+                message += f", requestId: {meta['requestId']}"
         else:
             error_message = ERROR_CODE_EXCEPTION_MAPPING.get(
                 response.status_code, {}
@@ -95,7 +112,7 @@ def raise_for_error(response: requests.Response) -> None:
         exc = ERROR_CODE_EXCEPTION_MAPPING.get(response.status_code, {}).get(
             "raise_exception", QualtricsError
         )
-        raise exc(message, response) from None
+        raise exc(message, response, error_code=error_code) from None
 
 
 class Client:  # pylint: disable=too-many-instance-attributes

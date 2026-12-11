@@ -49,6 +49,18 @@
                 "string"
             ]
         },
+        "embeddedData": {
+            "type": [
+                "null",
+                "object"
+            ],
+            "additionalProperties": {
+                "type": [
+                    "null",
+                    "string"
+                ]
+            }
+        },
         "unsubscribed": {
             "type": [
                 "null",

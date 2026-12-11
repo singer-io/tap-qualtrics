@@ -1,8 +1,10 @@
 ﻿from copy import deepcopy
 
-from singer import metrics, utils, write_record
+from singer import get_logger, metrics, utils, write_record
 
 from tap_qualtrics.streams.abstracts import IncrementalStream
+
+LOGGER = get_logger()
 
 
 class Surveys(IncrementalStream):
@@ -34,12 +36,22 @@ class Surveys(IncrementalStream):
         details = [
             child for child in self.child_to_sync if child.tap_stream_id in detail_streams
         ]
-        if not details:
+        every_survey = [
+            child for child in self.child_to_sync if getattr(child, "sync_every_parent", False)
+        ]
+        if not details and not every_survey:
             return super().sync(state, transformer, parent_id)
+        if every_survey:
+            LOGGER.info(
+                "Checking every survey for %s; new responses and distributions do not "
+                "change a survey's lastModified.",
+                ", ".join(sorted(child.tap_stream_id for child in every_survey)),
+            )
 
         # A failed traversal must replay all surveys, including those older than
-        # an already processed survey; commit bookmarks only after completion.
-        pending_state = deepcopy(state)
+        # an already processed survey; commit detail bookmarks only after completion.
+        # Without detail streams, children bookmark per survey and commit directly.
+        pending_state = deepcopy(state) if details else state
         parent_bookmark = self.get_bookmark(state, self.tap_stream_id)
         child_parent_cursors = {}
         for child in details:
@@ -53,16 +65,19 @@ class Surveys(IncrementalStream):
                     state, child.tap_stream_id
                 )
         traversal_bookmark = min(
-            parent_bookmark,
-            *child_parent_cursors.values(),
+            [parent_bookmark, *child_parent_cursors.values()],
             key=utils.strptime_to_utc,
         )
+        # Surveys edited before start_date can still receive new responses.
+        request_bookmark = "" if every_survey else traversal_bookmark
         max_bookmark = parent_bookmark
         with metrics.record_counter(self.tap_stream_id) as counter:
-            for record in self.get_records(parent_id, traversal_bookmark):
+            for record in self.get_records(parent_id, request_bookmark):
                 record_bookmark = record["lastModified"]
                 record_datetime = utils.strptime_to_utc(record_bookmark)
-                if record_datetime < utils.strptime_to_utc(traversal_bookmark):
+                if not every_survey and record_datetime < utils.strptime_to_utc(
+                    traversal_bookmark
+                ):
                     continue
                 parent_due = record_datetime >= utils.strptime_to_utc(parent_bookmark)
                 if parent_due:
@@ -71,7 +86,9 @@ class Surveys(IncrementalStream):
                         write_record(self.tap_stream_id, transformed)
                     counter.increment()
                 for child in self.child_to_sync:
-                    if child.tap_stream_id in child_parent_cursors:
+                    if child in every_survey:
+                        child_due = True
+                    elif child.tap_stream_id in child_parent_cursors:
                         child_due = record_datetime >= utils.strptime_to_utc(
                             child_parent_cursors[child.tap_stream_id]
                         )
@@ -101,6 +118,7 @@ class Surveys(IncrementalStream):
                 child.write_bookmark(
                     pending_state, child.tap_stream_id, value=max_bookmark
                 )
-        state.clear()
-        state.update(pending_state)
+        if pending_state is not state:
+            state.clear()
+            state.update(pending_state)
         return count

@@ -9,6 +9,9 @@ class DistributionHistory(ChildBaseStream):
     data_key = "result.elements"
     page_size = 100
     parent = "distributions"
+    # Distributions filter by their per-survey bookmark; this stream copies their
+    # modifiedDate, so every distribution they emit must emit its rows here too.
+    parent_filters_records = True
 
     def get_url_endpoint(self, parent_obj=None):
         distribution_id = (parent_obj or {}).get("id", "")

@@ -1,8 +1,7 @@
-﻿from singer import get_bookmark, metrics, write_bookmark, write_record
-from tap_qualtrics.streams.abstracts import IncrementalStream
+﻿from tap_qualtrics.streams.abstracts import SurveyScopedIncrementalStream
 
 
-class Distributions(IncrementalStream):
+class Distributions(SurveyScopedIncrementalStream):
     tap_stream_id = "distributions"
     key_properties = ["id"]
     replication_method = "INCREMENTAL"
@@ -32,25 +31,3 @@ class Distributions(IncrementalStream):
         if survey_id:
             enriched["survey_id"] = survey_id
         return enriched
-
-    def sync(self, state, transformer, parent_id=None):
-        bookmark = get_bookmark(
-            state, self.tap_stream_id, self.replication_keys[0], self.client.start_date
-        )
-        max_bk = bookmark
-        with metrics.record_counter(self.tap_stream_id) as counter:
-            try:
-                for record in self.get_records(parent_id, bookmark):
-                    transformed = transformer.transform(record, self.schema, self.mdata)
-                    record_bk = transformed.get(self.replication_keys[0], "")
-                    if record_bk >= bookmark:
-                        if self.is_selected():
-                            write_record(self.tap_stream_id, transformed)
-                            counter.increment()
-                        if record_bk and record_bk > max_bk:
-                            max_bk = record_bk
-                        for child in self.child_to_sync:
-                            child.sync(state=state, transformer=transformer, parent_id=record)
-            finally:
-                state = write_bookmark(state, self.tap_stream_id, self.replication_keys[0], max_bk)
-            return counter.value

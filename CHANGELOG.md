@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+  * Preserve `directories_contacts.embeddedData`, including null field values. Existing connections must rerun discovery to receive the field.
+  * Sync `survey_response_export`, `distributions`, `sms_distributions`, and `whatsapp_distributions` for every survey on every run, not only surveys edited since the `surveys` bookmark. New responses and distributions do not change a survey's `lastModified`, so these streams previously stopped receiving data after the first run for unedited surveys.
+  * Bookmark `distributions`, `sms_distributions`, and `whatsapp_distributions` per survey, so a newer record in one survey does not hide new records in another. Surveys without a per-survey bookmark backfill once from `start_date`. `distribution_history` and `distribution_links` emit rows for every distribution that `distributions` emits, instead of re-filtering against their own stream-wide bookmarks.
+  * Skip a survey, with a warning, when its distribution listing returns 404, 400 `GD_2.0` ("Survey not found"), or 401 `SL_6` (no permission for SMS distributions). Its bookmark is unchanged and the run continues. Other API errors, and errors from `distribution_history` or `distribution_links`, still fail the sync.
+  * Include the Qualtrics error message, error code, request path, and request ID in API error messages.
+  * Add `Triggers` and `OutcomeActions` to the `survey_definitions` schema, so they are discovered as selectable columns. Existing connections must rerun discovery to receive them.
+
 ## 1.0.3
   * Preserve survey response answer fields and their native JSON values, including fields absent from discovery samples.
   * Preserve `displayedFields` when it is absent or null in the discovery sample.[#8](https://github.com/singer-io/tap-qualtrics/pull/8)

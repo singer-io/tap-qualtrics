@@ -345,6 +345,26 @@ def test_declared_payload_fields_survive_singer_transformation(stream_id, fields
     Draft4Validator(schema, format_checker=FormatChecker()).validate(transformed)
 
 
+@pytest.mark.parametrize("triggers,outcome_actions", [
+    ({"OC_1": {"EventType": "SurveyResponse"}}, {"OA_1": {"Type": "Email"}}),
+    ([{"ID": "OC_1"}], [{"ID": "OA_1"}]),
+])
+def test_definition_triggers_and_outcome_actions_are_selectable_columns(
+        triggers, outcome_actions):
+    entry = discover().get_stream("survey_definitions")
+    mdata = metadata.to_map(entry.metadata)
+    fields = {"Triggers": triggers, "OutcomeActions": outcome_actions}
+    for field in fields:
+        assert metadata.get(mdata, ("properties", field), "inclusion") == "available"
+        mdata = metadata.write(mdata, ("properties", field), "selected", True)
+    record = {"SurveyID": "SV_1", "LastModified": LAST_MODIFIED, **fields}
+    schema = entry.schema.to_dict()
+    with singer.Transformer() as transformer:
+        transformed = transformer.transform(copy.deepcopy(record), schema, mdata)
+    assert {k: transformed[k] for k in fields} == fields
+    Draft4Validator(schema, format_checker=FormatChecker()).validate(transformed)
+
+
 @pytest.mark.parametrize("choices", [
     {"1": {"Display": "First"}, "2": {"Display": "Second"}},
     [{"Display": "First", "Details": {"enabled": True}}, {"Display": "Second"}],
@@ -697,3 +717,80 @@ def test_failed_historical_backfill_is_replayed_without_advancing_state():
     assert singer.utils.strptime_to_utc(
         state["bookmarks"]["survey_questions"]["lastModified"]
     ) == singer.utils.strptime_to_utc(parents[0]["lastModified"])
+
+
+@pytest.mark.parametrize("with_detail", [False, True])
+@pytest.mark.parametrize("stream_id,path,replication_key", [
+    ("distributions", "distributions", "modifiedDate"),
+    ("sms_distributions", "distributions/sms", "sendDate"),
+    ("whatsapp_distributions", "distributions/whatsapp", "sendDate"),
+])
+def test_distributions_sync_for_surveys_not_edited_since_surveys_bookmark(
+    stream_id, path, replication_key, with_detail
+):
+    """New distributions do not change a survey's lastModified, so the surveys gate must not apply."""
+    client = _client()
+    parents = [
+        {"id": "SV_unchanged", "lastModified": "2019-06-01T00:00:00Z"},
+        {"id": "SV_edited", "lastModified": "2026-03-01T00:00:00Z"},
+    ]
+    distributions = {
+        "SV_unchanged": [
+            {"id": "D_old", replication_key: "2026-01-01T00:00:00Z"},
+            {"id": "D_new", replication_key: "2026-02-15T00:00:00Z"},
+        ],
+        "SV_edited": [{"id": "D_edited", replication_key: "2026-04-01T00:00:00Z"}],
+    }
+
+    def get(request_path, **kwargs):
+        params = kwargs.get("params") or {}
+        if request_path == "surveys":
+            # Surveys edited before start_date can still receive distributions.
+            assert "startDate" not in params
+            return {"result": {"elements": copy.deepcopy(parents)}}
+        if request_path.startswith("surveys/"):
+            survey_id = request_path.split("/")[1]
+            return {"result": {"id": survey_id, "lastModifiedDate": parents[-1]["lastModified"]}}
+        if request_path.startswith("survey-definitions/"):
+            return _detail_response(SurveyQuestions, request_path.split("/")[1])
+        if request_path == path:
+            return {"result": {"elements": copy.deepcopy(distributions[params["surveyId"]])}}
+        raise AssertionError(f"Unexpected request: {request_path}")
+
+    client.get.side_effect = get
+    state = {"bookmarks": {
+        "surveys": {"lastModified": "2026-02-01T00:00:00Z"},
+        stream_id: {
+            replication_key: "2026-04-01T00:00:00Z",
+            "surveys": {"SV_unchanged": "2026-02-01T00:00:00Z"},
+        },
+    }}
+    if with_detail:
+        state["bookmarks"]["survey_questions"] = {"lastModified": "2026-02-01T00:00:00Z"}
+    selected = {"surveys", "survey", stream_id}
+    if with_detail:
+        selected.add("survey_questions")
+    with patch("tap_qualtrics.streams.abstracts.write_record") as write_record, \
+            patch("tap_qualtrics.streams.surveys.write_record", new=write_record), \
+            patch("tap_qualtrics.streams.abstracts.write_schema"), \
+            patch("singer.write_state"):
+        sync(client, client.config, _selected_catalog(selected), state)
+
+    emitted = {}
+    for args, _ in write_record.call_args_list:
+        emitted.setdefault(args[0], []).append(args[1].get("id"))
+    assert emitted[stream_id] == ["D_new", "D_edited"]
+    # Survey records and other children remain gated by the surveys bookmark.
+    assert emitted["surveys"] == ["SV_edited"]
+    assert emitted["survey"] == ["SV_edited"]
+    survey_bookmarks = state["bookmarks"][stream_id]["surveys"]
+    assert {
+        survey_id: singer.utils.strptime_to_utc(value)
+        for survey_id, value in survey_bookmarks.items()
+    } == {
+        "SV_unchanged": singer.utils.strptime_to_utc("2026-02-15T00:00:00Z"),
+        "SV_edited": singer.utils.strptime_to_utc("2026-04-01T00:00:00Z"),
+    }
+    assert singer.utils.strptime_to_utc(
+        state["bookmarks"]["surveys"]["lastModified"]
+    ) == singer.utils.strptime_to_utc("2026-03-01T00:00:00Z")

@@ -1,7 +1,7 @@
-﻿from tap_qualtrics.streams.abstracts import IncrementalStream
+﻿from tap_qualtrics.streams.abstracts import SurveyScopedIncrementalStream
 
 
-class WhatsappDistributions(IncrementalStream):
+class WhatsappDistributions(SurveyScopedIncrementalStream):
     tap_stream_id = "whatsapp_distributions"
     key_properties = ["id"]
     replication_method = "INCREMENTAL"
