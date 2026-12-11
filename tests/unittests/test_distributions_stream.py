@@ -4,10 +4,11 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from tap_qualtrics.client import raise_for_error
-from tap_qualtrics.exceptions import QualtricsError
+from tap_qualtrics.exceptions import QualtricsError, QualtricsNotFoundError
 from tap_qualtrics.streams.distributions import Distributions
 from tap_qualtrics.streams.sms_distributions import SmsDistributions
 from tap_qualtrics.streams.distribution_history import DistributionHistory
+from tap_qualtrics.streams.distribution_links import DistributionLinks
 
 
 def _make_client():
@@ -233,6 +234,83 @@ class TestDistributionsSync(unittest.TestCase):
         count, _ = self._sync(self._stream(), "2024-01-01T00:00:00Z", state)
         self.assertEqual(count, 1)
         self.assertEqual(state["bookmarks"]["distributions"]["modifiedDate"], "2025-01-01T00:00:00Z")
+
+
+class TestDistributionDescendantsSync(unittest.TestCase):
+    """Distributions with real distribution_history and distribution_links children."""
+
+    def _stream(self, pages):
+        """``pages`` maps a request path to its elements or an exception."""
+        client = _make_client()
+        client.config = {"start_date": "2020-01-01T00:00:00Z"}
+
+        def get(path, params=None, **_):
+            response = pages[path]
+            if isinstance(response, Exception):
+                raise response
+            return {"result": {"elements": copy.deepcopy(response), "nextPage": None}}
+
+        client.get.side_effect = get
+        stream = Distributions(client=client, catalog_entry=_make_entry())
+        stream.child_to_sync = [
+            DistributionHistory(client=client, catalog_entry=_make_entry()),
+            DistributionLinks(client=client, catalog_entry=_make_entry()),
+        ]
+        return stream
+
+    @staticmethod
+    def _sync(stream, state):
+        transformer = MagicMock()
+        transformer.transform.side_effect = lambda r, *a, **kw: r
+        with patch("tap_qualtrics.streams.abstracts.write_record") as mock_wr, \
+                patch("tap_qualtrics.streams.abstracts.BaseStream.is_selected", return_value=True):
+            try:
+                stream.sync(state=state, transformer=transformer, parent_id={"id": "SV_1"})
+            finally:
+                written = [(c.args[0], c.args[1].get("id") or c.args[1].get("contactId"))
+                           for c in mock_wr.call_args_list]
+        return written
+
+    def test_recovered_distribution_emits_history_and_links_behind_legacy_bookmarks(self):
+        legacy = {"modifiedDate": "2026-09-01T00:00:00Z"}
+        state = {"bookmarks": {
+            "distributions": dict(legacy),
+            "distribution_history": dict(legacy),
+            "distribution_links": dict(legacy),
+        }}
+        stream = self._stream({
+            "distributions": [{"id": "D_1", "modifiedDate": "2026-06-01T00:00:00Z"}],
+            "distributions/D_1/history": [{"contactId": "C_1"}],
+            "distributions/D_1/links": [{"contactId": "C_2", "link": "https://x"}],
+        })
+        written = self._sync(stream, state)
+        self.assertEqual(written, [
+            ("distributions", "D_1"),
+            ("distribution_history", "C_1"),
+            ("distribution_links", "C_2"),
+        ])
+        self.assertEqual(
+            state["bookmarks"]["distributions"]["surveys"], {"SV_1": "2026-06-01T00:00:00Z"}
+        )
+
+    def test_child_404_fails_the_survey_without_skipping_silently(self):
+        not_found = QualtricsNotFoundError("HTTP-error-code: 404", MagicMock(status_code=404))
+        stream = self._stream({
+            "distributions": [
+                {"id": "D_1", "modifiedDate": "2026-06-01T00:00:00Z"},
+                {"id": "D_2", "modifiedDate": "2026-06-02T00:00:00Z"},
+            ],
+            "distributions/D_1/history": not_found,
+            "distributions/D_2/history": [{"contactId": "C_2"}],
+            "distributions/D_1/links": [],
+            "distributions/D_2/links": [],
+        })
+        state = {}
+        with patch("tap_qualtrics.streams.abstracts.LOGGER") as logger, \
+                self.assertRaises(QualtricsNotFoundError):
+            self._sync(stream, state)
+        logger.warning.assert_not_called()
+        self.assertNotIn("SV_1", state["bookmarks"]["distributions"].get("surveys", {}))
 
 
 class TestDistributionHistory(unittest.TestCase):

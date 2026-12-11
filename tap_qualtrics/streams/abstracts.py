@@ -339,6 +339,11 @@ class SurveyScopedIncrementalStream(IncrementalStream):
             raise QualtricsError(message)
         return survey_bookmarks
 
+    def _is_unavailable_survey_error(self, exc: QualtricsError) -> bool:
+        return isinstance(exc, QualtricsNotFoundError) or (
+            getattr(exc, "error_code", None) in self.skippable_survey_error_codes
+        )
+
     def get_survey_bookmark(self, state: Dict, survey_id: str) -> str:
         # Surveys without their own bookmark backfill from start_date: the legacy
         # stream-level bookmark may be ahead of records the parent gate skipped.
@@ -362,28 +367,31 @@ class SurveyScopedIncrementalStream(IncrementalStream):
         bookmark = self.get_survey_bookmark(state, survey_id)
         max_bk = bookmark
         with metrics.record_counter(self.tap_stream_id) as counter:
-            try:
-                for record in self.get_records(parent_id, bookmark):
-                    transformed = transformer.transform(record, self.schema, self.mdata)
-                    record_bk = transformed.get(self.replication_keys[0], "")
-                    if _bookmark_datetime(record_bk) >= _bookmark_datetime(bookmark):
-                        if self.is_selected():
-                            write_record(self.tap_stream_id, transformed)
-                            counter.increment()
-                        max_bk = max(max_bk, record_bk, key=_bookmark_datetime)
-                        for child in self.child_to_sync:
-                            child.sync(state=state, transformer=transformer, parent_id=record)
-            except QualtricsError as exc:
-                skippable = isinstance(exc, QualtricsNotFoundError) or (
-                    getattr(exc, "error_code", None) in self.skippable_survey_error_codes
-                )
-                if not skippable:
-                    raise
-                LOGGER.warning(
-                    "Skipping %s for survey %s; its bookmark is unchanged: %s",
-                    self.tap_stream_id, survey_id, exc,
-                )
-                return counter.value
+            records = iter(self.get_records(parent_id, bookmark))
+            while True:
+                # Only errors from this survey's listing may skip the survey; child
+                # stream errors propagate so they cannot silently drop later records.
+                try:
+                    record = next(records)
+                except StopIteration:
+                    break
+                except QualtricsError as exc:
+                    if not self._is_unavailable_survey_error(exc):
+                        raise
+                    LOGGER.warning(
+                        "Skipping %s for survey %s; its bookmark is unchanged: %s",
+                        self.tap_stream_id, survey_id, exc,
+                    )
+                    return counter.value
+                transformed = transformer.transform(record, self.schema, self.mdata)
+                record_bk = transformed.get(self.replication_keys[0], "")
+                if _bookmark_datetime(record_bk) >= _bookmark_datetime(bookmark):
+                    if self.is_selected():
+                        write_record(self.tap_stream_id, transformed)
+                        counter.increment()
+                    max_bk = max(max_bk, record_bk, key=_bookmark_datetime)
+                    for child in self.child_to_sync:
+                        child.sync(state=state, transformer=transformer, parent_id=record)
             # Records are not guaranteed to arrive in date order, so a partially
             # synced survey must keep its previous bookmark.
             self.write_survey_bookmark(state, survey_id, max_bk)
@@ -688,6 +696,9 @@ class ChildBaseStream(IncrementalStream):
     """Base Class for Child Stream - mirrors tap-gitlab ChildBaseStream pattern."""
 
     bookmark_value = None
+    # True when the parent has already filtered by a bookmark that this stream's
+    # replication key is copied from, so a stream-wide bookmark must not re-filter.
+    parent_filters_records = False
 
     def get_url_endpoint(self, _parent_obj=None) -> str:
         """Override in subclasses to build the child's URL from the parent record."""
@@ -719,6 +730,8 @@ class ChildBaseStream(IncrementalStream):
     # pylint: disable=access-member-before-definition
     def get_bookmark(self, state: Dict, stream: str, key: Any = None) -> str:
         """Singleton bookmark; defaults to '' so all records pass on first run without state."""
+        if self.parent_filters_records:
+            return ""
         if self.bookmark_value is None:
             bk = get_bookmark(state, stream, key or self.replication_keys[0], None)
             self.bookmark_value = bk if bk is not None else ""

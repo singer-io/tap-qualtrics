@@ -13,6 +13,9 @@ class DistributionLinks(ChildBaseStream):
     data_key = "result.elements"
     page_size = 100
     parent = "distributions"
+    # Distributions filter by their per-survey bookmark; this stream copies their
+    # modifiedDate, so every distribution they emit must emit its rows here too.
+    parent_filters_records = True
 
     def __init__(self, client=None, catalog_entry=None):
         super().__init__(client=client, catalog_entry=catalog_entry)

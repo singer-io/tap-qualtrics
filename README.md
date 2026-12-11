@@ -335,11 +335,14 @@ Each of these streams filters by its own per-survey bookmark:
   `surveys` key, for example
   `{"distributions": {"modifiedDate": "<max>", "surveys": {"SV_1": "<value>"}}}`.
   The stream-level replication key holds the maximum across surveys.
+  `distribution_history` and `distribution_links` emit rows for every distribution that
+  `distributions` emits, so they follow its per-survey bookmarks.
 
 If Qualtrics returns 404, 400 `GD_2.0` ("Survey not found"), or 401 `SL_6` (no permission
 for that survey's SMS distributions) when listing distributions for a survey, the tap logs a
 warning naming the survey, leaves that survey's bookmark unchanged, and continues with the
-next survey. Other API errors still fail the sync.
+next survey. Other API errors, including errors from `distribution_history` or
+`distribution_links`, still fail the sync.
 
 A survey without its own distribution bookmark, including every survey in state written by
 1.0.3 or earlier, backfills from `start_date` once, so distributions skipped by earlier versions are recovered
