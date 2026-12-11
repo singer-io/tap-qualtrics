@@ -674,9 +674,16 @@ class TestWhatsappDistributions(unittest.TestCase):
         transformer = MagicMock()
         transformer.transform.side_effect = lambda record, *_: record
         records = [{"id": "W1", "sendDate": "2024-02-01T00:00:00Z"}]
-        with patch.object(stream, "_paginate", return_value=iter(records)):
-            count = stream.sync(state={}, transformer=transformer, parent_id={"id": "SV_1"})
+        state = {}
+        with patch.object(stream, "_paginate", return_value=iter(records)), \
+                patch.object(stream, "is_selected", return_value=True), \
+                patch("tap_qualtrics.streams.abstracts.write_record"):
+            count = stream.sync(state=state, transformer=transformer, parent_id={"id": "SV_1"})
         self.assertEqual(count, 1)
+        self.assertEqual(
+            state["bookmarks"]["whatsapp_distributions"]["surveys"],
+            {"SV_1": "2024-02-01T00:00:00Z"},
+        )
 
     def test_make_probe_path(self):
         stream = self._stream()

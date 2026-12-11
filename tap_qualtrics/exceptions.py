@@ -1,10 +1,12 @@
 ﻿class QualtricsError(Exception):
     """class representing Generic Http error."""
 
-    def __init__(self, message=None, response=None):
+    def __init__(self, message=None, response=None, error_code=None):
         super().__init__(message)
         self.message = message
         self.response = response
+        # Qualtrics `meta.error.errorCode`, e.g. "GD_2.0".
+        self.error_code = error_code
 
 
 class QualtricsBackoffError(QualtricsError):

@@ -18,6 +18,7 @@ from tap_qualtrics.exceptions import (
     QualtricsError,
     QualtricsForbiddenError,
     QualtricsInternalServerError,
+    QualtricsNotFoundError,
     QualtricsUnauthorizedError,
 )
 
@@ -307,6 +308,85 @@ class IncrementalStream(BaseStream):
                             child.sync(state=state, transformer=transformer, parent_id=record)
             finally:
                 state = self.write_bookmark(state, self.tap_stream_id, value=max_bk)
+            return counter.value
+
+
+class SurveyScopedIncrementalStream(IncrementalStream):
+    """Incremental survey child whose new records do not change the survey's lastModified.
+
+    The parent calls it for every survey, so each survey keeps its own bookmark under
+    ``bookmarks[<stream>]["surveys"][<survey_id>]``. The stream-level replication key
+    holds the maximum across surveys.
+    """
+
+    sync_every_parent = True
+    survey_bookmarks_key = "surveys"
+    # Survey-specific errors that skip only that survey, as the Precog connector did:
+    # any 404, GD_2.0 "Survey not found" (400) for listed surveys, and SL_6 "You do not
+    # have permission to access distributions for this survey" (401).
+    skippable_survey_error_codes = frozenset({"GD_2.0", "SL_6"})
+
+    def _survey_bookmarks(self, state: Dict) -> Dict:
+        _validate_bookmark_state(state, self.tap_stream_id)
+        stream_state = state.setdefault("bookmarks", {}).setdefault(self.tap_stream_id, {})
+        survey_bookmarks = stream_state.setdefault(self.survey_bookmarks_key, {})
+        if not isinstance(survey_bookmarks, dict):
+            message = (
+                f"Invalid bookmark state for stream '{self.tap_stream_id}': "
+                f"expected '{self.survey_bookmarks_key}' to be an object."
+            )
+            LOGGER.error(message)
+            raise QualtricsError(message)
+        return survey_bookmarks
+
+    def get_survey_bookmark(self, state: Dict, survey_id: str) -> str:
+        # Surveys without their own bookmark backfill from start_date: the legacy
+        # stream-level bookmark may be ahead of records the parent gate skipped.
+        return self._survey_bookmarks(state).get(survey_id) or self.client.config["start_date"]
+
+    def write_survey_bookmark(self, state: Dict, survey_id: str, value: str) -> Dict:
+        survey_bookmarks = self._survey_bookmarks(state)
+        current = survey_bookmarks.get(survey_id) or self.client.config["start_date"]
+        survey_bookmarks[survey_id] = max(current, value, key=_bookmark_datetime)
+        return self.write_bookmark(state, self.tap_stream_id, value=survey_bookmarks[survey_id])
+
+    def sync(
+        self,
+        state: Dict,
+        transformer: Transformer,
+        parent_id: Any = None,
+    ) -> int:
+        survey_id = (parent_id or {}).get("id") if isinstance(parent_id, dict) else parent_id
+        if not survey_id:
+            return 0
+        bookmark = self.get_survey_bookmark(state, survey_id)
+        max_bk = bookmark
+        with metrics.record_counter(self.tap_stream_id) as counter:
+            try:
+                for record in self.get_records(parent_id, bookmark):
+                    transformed = transformer.transform(record, self.schema, self.mdata)
+                    record_bk = transformed.get(self.replication_keys[0], "")
+                    if _bookmark_datetime(record_bk) >= _bookmark_datetime(bookmark):
+                        if self.is_selected():
+                            write_record(self.tap_stream_id, transformed)
+                            counter.increment()
+                        max_bk = max(max_bk, record_bk, key=_bookmark_datetime)
+                        for child in self.child_to_sync:
+                            child.sync(state=state, transformer=transformer, parent_id=record)
+            except QualtricsError as exc:
+                skippable = isinstance(exc, QualtricsNotFoundError) or (
+                    getattr(exc, "error_code", None) in self.skippable_survey_error_codes
+                )
+                if not skippable:
+                    raise
+                LOGGER.warning(
+                    "Skipping %s for survey %s; its bookmark is unchanged: %s",
+                    self.tap_stream_id, survey_id, exc,
+                )
+                return counter.value
+            # Records are not guaranteed to arrive in date order, so a partially
+            # synced survey must keep its previous bookmark.
+            self.write_survey_bookmark(state, survey_id, max_bk)
             return counter.value
 
 

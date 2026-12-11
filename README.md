@@ -160,6 +160,7 @@ This tap:
 - Replication strategy: INCREMENTAL
 - Replication key: `LastModified` (from the survey-definition response)
 - One row per survey, including the complete definition payload.
+- `Triggers` and `OutcomeActions` are present only on surveys that have them; each is emitted as the JSON object or array Qualtrics returns.
 - Parent survey `lastModified` controls which surveys are revisited; the definition's `LastModified` is used as this stream's replication bookmark.
 
 **[survey_questions](https://developer-docs.qualtrics.com/docs/public-api/surveyDefinitions/get-questions/)** *(child of surveys)*
@@ -240,7 +241,8 @@ If an earlier version missed records, clear the affected detail stream's bookmar
 backfill it; resetting the `surveys` bookmark is not necessary for these three streams.
 
 Re-run discovery to refresh replication metadata. Other survey child streams still follow
-the parent's incremental filter. When adding versions, options, languages, or translations
+the parent's incremental filter, except `survey_response_export`, `distributions`,
+`sms_distributions`, and `whatsapp_distributions` (see below). When adding versions, options, languages, or translations
 to a pipeline with existing bookmarks, clear the bookmarks for the streams being backfilled
 and all their ancestors, or run a separate initial sync with fresh state.
 For translations, clear `survey_translations`, `survey_languages`, and `surveys` bookmarks.
@@ -317,6 +319,32 @@ This is required for dynamic polling APIs where the schema is only known after d
 **[whatsapp_distributions](https://api.qualtrics.com/29bef98fe59cd-list-whats-app-distribution)** *(child of surveys)*
 - Primary keys: `id`
 - Replication strategy: FULL_TABLE
+
+#### Responses and distributions for unchanged surveys
+
+New responses and distributions do not change a survey's `lastModified`. When
+`survey_response_export`, `distributions`, `sms_distributions`, or `whatsapp_distributions`
+is selected, the tap therefore requests every survey from Qualtrics without a `startDate`
+filter and syncs these streams for each survey, regardless of the `surveys` bookmark.
+The `surveys` records and the other survey child streams remain filtered by the `surveys` bookmark.
+
+Each of these streams filters by its own per-survey bookmark:
+
+- `survey_response_export__<survey_id>`: `recorded_date`, sent to Qualtrics as the export `startDate`.
+- `distributions`, `sms_distributions`, `whatsapp_distributions`: stored under the stream's
+  `surveys` key, for example
+  `{"distributions": {"modifiedDate": "<max>", "surveys": {"SV_1": "<value>"}}}`.
+  The stream-level replication key holds the maximum across surveys.
+
+If Qualtrics returns 404, 400 `GD_2.0` ("Survey not found"), or 401 `SL_6` (no permission
+for that survey's SMS distributions) when listing distributions for a survey, the tap logs a
+warning naming the survey, leaves that survey's bookmark unchanged, and continues with the
+next survey. Other API errors still fail the sync.
+
+A survey without its own distribution bookmark, including every survey in state written by
+1.0.3 or earlier, backfills from `start_date` once, so distributions skipped by earlier versions are recovered
+and may be emitted again. Each selected survey costs at least one API request (one export
+job for responses) per run.
 
 ### Tickets
 

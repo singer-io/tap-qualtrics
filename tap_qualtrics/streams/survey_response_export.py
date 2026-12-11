@@ -75,6 +75,8 @@ class SurveyResponseExport(IncrementalStream):
     data_key = "responses"
     parent = "surveys"
     dynamic_schema = True
+    # New responses do not change the survey's lastModified; each survey keeps its own bookmark.
+    sync_every_parent = True
 
     @classmethod
     def discover_dynamic_entries(cls, client):  # pylint: disable=too-many-locals

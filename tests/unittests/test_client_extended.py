@@ -71,6 +71,23 @@ class TestRaiseForError(unittest.TestCase):
         with self.assertRaises(QualtricsError):
             raise_for_error(resp)
 
+    def test_qualtrics_meta_error_is_reported(self):
+        resp = MagicMock()
+        resp.status_code = 400
+        resp.url = "https://sjc1.qualtrics.com/API/v3/distributions?surveyId=SV_bad"
+        resp.json.return_value = {"meta": {
+            "error": {"errorCode": "GD_2.0", "errorMessage": "Survey not found"},
+            "httpStatus": "400 - Bad Request", "requestId": "req-1",
+        }}
+        with self.assertRaises(QualtricsError) as ctx:
+            raise_for_error(resp)
+        self.assertEqual(ctx.exception.error_code, "GD_2.0")
+        self.assertEqual(
+            str(ctx.exception),
+            "HTTP-error-code: 400, Error: Survey not found (GD_2.0), "
+            "path: /API/v3/distributions, requestId: req-1",
+        )
+
     def test_message_field_in_json(self):
         resp = MagicMock()
         resp.status_code = 400

@@ -133,6 +133,22 @@
                 "object"
             ]
         },
+        "Triggers": {
+            "type": [
+                "null",
+                "object",
+                "array"
+            ],
+            "items": {}
+        },
+        "OutcomeActions": {
+            "type": [
+                "null",
+                "object",
+                "array"
+            ],
+            "items": {}
+        },
         "BrandBaseURL": {
             "type": [
                 "null",

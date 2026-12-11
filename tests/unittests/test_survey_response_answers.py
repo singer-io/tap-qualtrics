@@ -264,3 +264,43 @@ def test_selected_dynamic_stream_preserves_answers_through_parent_sync():
         assert emitted[field] == record[field]
     Draft4Validator(write_schema.call_args.args[1]).validate(emitted)
     assert "survey_response_export__SV_1" in state["bookmarks"]
+
+
+@pytest.mark.parametrize("response_bookmark", [None, "2026-11-18T00:00:00.000Z"])
+def test_response_export_runs_for_survey_not_edited_since_surveys_bookmark(response_bookmark):
+    """New responses do not change a survey's lastModified, so the surveys gate must not apply."""
+    client = _client()
+    client.config = {"start_date": client.start_date}
+    schema = _discovered_schema(client, [{
+        "responseId": "R_sample", "values": {"recordedDate": "2026-11-17T00:00:00Z"},
+    }])
+    stream_id = "survey_response_export__SV_1"
+    mdata = metadata.to_map(metadata.get_standard_metadata(
+        schema=schema, key_properties=["responseId"], valid_replication_keys=["recorded_date"],
+        replication_method="INCREMENTAL",
+    ))
+    mdata = metadata.write(mdata, (), "selected", True)
+    catalog = discover()
+    catalog.streams.append(CatalogEntry(
+        stream=stream_id, tap_stream_id=stream_id, schema=Schema.from_dict(schema),
+        key_properties=["responseId"], metadata=metadata.to_list(mdata),
+    ))
+    client.get.return_value = {"result": {"elements": [
+        {"id": "SV_1", "lastModified": "2026-11-17T17:30:29Z"},
+    ]}}
+    state = {"bookmarks": {"surveys": {"lastModified": "2026-11-17T17:30:30Z"}}}
+    if response_bookmark:
+        state["bookmarks"][stream_id] = {"recorded_date": response_bookmark}
+    record = {"responseId": "R_1", "survey_id": "SV_1", "recorded_date": "2026-11-19T00:00:00Z"}
+    with patch.object(
+        SurveyResponseExport, "get_records", return_value=iter([record])
+    ) as get_records, \
+            patch("tap_qualtrics.streams.survey_response_export.write_schema"), \
+            patch("tap_qualtrics.streams.survey_response_export.write_record") as write_record, \
+            patch("singer.write_state"):
+        sync(client, client.config, catalog, state)
+
+    assert get_records.call_args.args[0]["id"] == "SV_1"
+    assert get_records.call_args.kwargs["bookmark"] == (response_bookmark or client.start_date)
+    assert write_record.call_count == 1
+    assert state["bookmarks"]["surveys"]["lastModified"] == "2026-11-17T17:30:30Z"
