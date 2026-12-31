@@ -1,12 +1,17 @@
 ﻿import io
 import json
 import hashlib
+import shutil
+import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Any, Dict, Iterator
 
 import backoff
+from requests.exceptions import ChunkedEncodingError, ConnectionError as RequestsConnectionError, Timeout
 from singer import (
     Transformer,
     get_bookmark,
@@ -17,6 +22,7 @@ from singer import (
     write_record,
     write_schema,
 )
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 from tap_qualtrics.client import Client
 from tap_qualtrics.exceptions import (
@@ -33,6 +39,7 @@ from tap_qualtrics.streams.abstracts import IncrementalStream
 LOGGER = get_logger()
 DISCOVERY_MAX_WORKERS = 4
 DISCOVERY_SAMPLE_RECORD_LIMIT = 50
+AUDIT_DOWNLOAD_MAX_TRIES = 5
 
 
 def _canonical_json(value: Any) -> str:
@@ -47,6 +54,225 @@ def _ensure_record_id(record: Dict) -> Dict:
     digest = hashlib.sha256(_canonical_json(record).encode("utf-8")).hexdigest()
     record["id"] = digest
     return record
+
+
+class _JsonStream:
+    """Split a JSON stream into values without retaining previous records."""
+
+    def __init__(self, source):
+        self.source = source
+        self.buffer = ""
+        self.position = 0
+
+    def _fill(self):
+        self.buffer = self.source.read(4096)
+        self.position = 0
+        return bool(self.buffer)
+
+    def peek(self):
+        while self.position < len(self.buffer) or self._fill():
+            char = self.buffer[self.position]
+            if char not in " \t\r\n":
+                return char
+            self.position += 1
+        return ""
+
+    def expect(self, char):
+        if self.peek() != char:
+            raise ValueError(f"Expected {char!r} in audit export")
+        self.position += 1
+
+    def read_value(self):
+        first = self.peek()
+        if not first:
+            raise ValueError("Incomplete JSON value in audit export")
+        chunks = []
+        start = self.position
+        stack = []
+        in_string = False
+        escaped = False
+        scalar = first not in '{["'
+        if first in "[{":
+            stack.append("]" if first == "[" else "}")
+            self.position += 1
+        elif first == '"':
+            in_string = True
+            self.position += 1
+        complete = False
+        while not complete:
+            if self.position == len(self.buffer):
+                chunks.append(self.buffer[start:self.position])
+                if not self._fill():
+                    if scalar:
+                        break
+                    raise ValueError("Incomplete JSON value in audit export")
+                start = 0
+            char = self.buffer[self.position]
+            if scalar and char in " \t\r\n,]}":
+                break
+            self.position += 1
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                    complete = not stack
+            elif char == '"':
+                in_string = True
+            elif char in "[{":
+                stack.append("]" if char == "[" else "}")
+            elif char in "]}":
+                if not stack or stack.pop() != char:
+                    raise ValueError("Mismatched JSON brackets in audit export")
+                complete = not stack
+        chunks.append(self.buffer[start:self.position])
+        return json.loads("".join(chunks))
+
+
+def _read_json_array(reader):
+    reader.expect("[")
+    if reader.peek() == "]":
+        reader.expect("]")
+        return
+    has_more = True
+    while has_more:
+        yield reader.read_value()
+        delimiter = reader.peek()
+        if delimiter == "]":
+            reader.expect("]")
+            has_more = False
+        else:
+            reader.expect(",")
+
+
+def _read_json_object(reader):
+    reader.expect("{")
+    record = {}
+    wrapped = False
+    if reader.peek() == "}":
+        reader.expect("}")
+        yield record
+        return
+    has_more = True
+    while has_more:
+        if reader.peek() != '"':
+            raise ValueError("Expected a JSON object key in audit export")
+        key = reader.read_value()
+        reader.expect(":")
+        if key == "events" and reader.peek() == "[":
+            wrapped = True
+            yield from _read_json_array(reader)
+        else:
+            record[key] = reader.read_value()
+        delimiter = reader.peek()
+        if delimiter == "}":
+            reader.expect("}")
+            has_more = False
+        else:
+            reader.expect(",")
+    if not wrapped:
+        yield record
+
+
+def _iter_json_records(source):
+    """Read NDJSON, a JSON array, or an object containing an events array."""
+    with io.TextIOWrapper(source, encoding="utf-8-sig") as text:
+        reader = _JsonStream(text)
+        first = reader.peek()
+        while first:
+            if first == "[":
+                yield from _read_json_array(reader)
+            elif first == "{":
+                yield from _read_json_object(reader)
+            else:
+                raise ValueError("Expected an object or array in audit export")
+            first = reader.peek()
+
+
+class _ResponseReader(io.RawIOBase):
+    """Adapt urllib3's EOF behavior to BufferedReader's IOBase contract."""
+
+    def __init__(self, raw):
+        super().__init__()
+        self.raw = raw
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        data = self.raw.read(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+
+def _iter_zip_records(archive):
+    with zipfile.ZipFile(archive) as zip_file:
+        for name in zip_file.namelist():
+            if not name.endswith("/"):
+                with zip_file.open(name) as member:
+                    yield from _iter_json_records(member)
+
+
+def _iter_export_source(source, seekable=False):
+    header = source.peek(4)
+    while header and not header.lstrip(b" \t\r\n"):
+        source.read(len(header))
+        header = source.peek(4)
+    if not header:
+        return
+    if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+        if seekable:
+            yield from _iter_zip_records(source)
+        else:
+            with tempfile.TemporaryFile() as archive:
+                shutil.copyfileobj(source, archive, length=64 * 1024)
+                archive.seek(0)
+                yield from _iter_zip_records(archive)
+    else:
+        yield from _iter_json_records(source)
+
+
+def _iter_export_records(response):
+    """Stream JSON exports; spool ZIP archives to disk for random access."""
+    response.raw.decode_content = True
+    with io.BufferedReader(_ResponseReader(response.raw)) as source:
+        yield from _iter_export_source(source)
+
+
+def _log_download_retry(details):
+    LOGGER.warning(
+        "Audit export download interrupted; retrying after %.1f seconds (attempt %d of %d).",
+        details["wait"],
+        details["tries"],
+        AUDIT_DOWNLOAD_MAX_TRIES,
+    )
+
+
+@backoff.on_exception(
+    backoff.expo,
+    (
+        ConnectionError,
+        TimeoutError,
+        RequestsConnectionError,
+        ChunkedEncodingError,
+        Timeout,
+        ProtocolError,
+        ReadTimeoutError,
+    ),
+    max_tries=AUDIT_DOWNLOAD_MAX_TRIES,
+    factor=2,
+    on_backoff=_log_download_retry,
+)
+def _download_export(client, path, archive):
+    """Download a complete export before any records can be emitted."""
+    archive.seek(0)
+    archive.truncate()
+    with closing(client.get_file(path, stream=True)) as response:
+        response.raw.decode_content = True
+        shutil.copyfileobj(response.raw, archive, length=64 * 1024)
+    archive.seek(0)
 
 
 class AuditExport(IncrementalStream):
@@ -102,7 +328,7 @@ class AuditExport(IncrementalStream):
             jitter=backoff.full_jitter,
         )
         def _fetch_records(worker_client, event_name):
-            """Fetch all records in a single request; retries on rate limit."""
+            """Fetch a bounded sample; retries on rate limit."""
             body = {
                 "eventName": event_name,
                 "startDate": discovery_start,
@@ -114,19 +340,14 @@ class AuditExport(IncrementalStream):
                 return []
             final = worker_client.poll_export(f"audit-exports/{export_id}")
             file_id = (final.get("result") or {}).get("fileId", export_id)
-            resp_file = worker_client.get_file(f"audit-exports/{export_id}/files/{file_id}")
-            if not resp_file.content:
-                return []
+            resp_file = worker_client.get_file(
+                f"audit-exports/{export_id}/files/{file_id}", stream=True
+            )
             try:
-                records = [json.loads(l) for l in resp_file.content.splitlines() if l.strip()]
-                return records[:DISCOVERY_SAMPLE_RECORD_LIMIT]
-            except (json.JSONDecodeError, ValueError):
-                try:
-                    raw = resp_file.json()
-                    records = raw if isinstance(raw, list) else raw.get("events", [])
-                    return records[:DISCOVERY_SAMPLE_RECORD_LIMIT]
-                except Exception:  # pylint: disable=broad-exception-caught
-                    return []
+                with closing(_iter_export_records(resp_file)) as records:
+                    return list(islice(records, DISCOVERY_SAMPLE_RECORD_LIMIT))
+            finally:
+                resp_file.close()
 
         def _discover_event(event_name):
             try:
@@ -211,36 +432,15 @@ class AuditExport(IncrementalStream):
         final = self.client.poll_export(f"audit-exports/{export_id}")
         file_id = (final.get("result") or {}).get("fileId", export_id)
 
-        resp = self.client.get_file(f"audit-exports/{export_id}/files/{file_id}")
-        if not resp.content:
-            return
-        try:
-            # File is NDJSON: one JSON object per line
-            for line in resp.content.splitlines():
-                line = line.strip()
-                if line:
-                    record = json.loads(line)
-                    record["event_type"] = event_name
-                    yield _ensure_record_id(record)
-            return
-        except (json.JSONDecodeError, ValueError):
-            pass
-        try:
-            records = resp.json()
-        except Exception:  # pylint: disable=broad-exception-caught
-            records = []
-            with zipfile.ZipFile(io.BytesIO(resp.content)) as zip_file:
-                for name in zip_file.namelist():
-                    records.extend(json.loads(zip_file.read(name)))
-        if isinstance(records, list):
-            for record in records:
-                record["event_type"] = event_name
-                _ensure_record_id(record)
-            yield from records
-        elif isinstance(records, dict):
-            for record in records.get("events", [records]):
-                record["event_type"] = event_name
-                yield _ensure_record_id(record)
+        with tempfile.TemporaryFile() as archive:
+            _download_export(self.client, f"audit-exports/{export_id}/files/{file_id}", archive)
+            with io.BufferedReader(archive) as source:
+                with closing(_iter_export_source(source, seekable=True)) as records:
+                    for record in records:
+                        if not isinstance(record, dict):
+                            raise ValueError("Expected an object in audit export")
+                        record["event_type"] = event_name
+                        yield _ensure_record_id(record)
 
     def sync(  # pylint: disable=too-many-branches
         self,

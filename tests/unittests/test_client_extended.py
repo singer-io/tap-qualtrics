@@ -36,6 +36,7 @@ class TestRaiseForError(unittest.TestCase):
         resp.status_code = 200
         resp.json.return_value = {}
         raise_for_error(resp)  # should not raise
+        resp.json.assert_not_called()
 
     def test_201_no_raise(self):
         resp = MagicMock()
@@ -128,6 +129,15 @@ class TestObtainOAuthToken(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestGetFile(unittest.TestCase):
+
+    @patch.object(Client, "_obtain_oauth_token")
+    def test_stream_flag_reaches_request_without_reading_body(self, mock_oauth):
+        c = Client(_OAUTH_CONFIG)
+        raw_resp = MagicMock(status_code=200)
+        with patch.object(c._session, "request", return_value=raw_resp) as mock_request:
+            self.assertIs(c.get_file("some/file/path", stream=True), raw_resp)
+        self.assertTrue(mock_request.call_args.kwargs["stream"])
+        raw_resp.json.assert_not_called()
 
     @patch.object(Client, "_obtain_oauth_token")
     def test_get_file_returns_raw_response(self, mock_oauth):
