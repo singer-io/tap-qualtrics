@@ -74,33 +74,16 @@ def wait_if_retry_after(details_or_exception) -> float:
 
 def raise_for_error(response: requests.Response) -> None:
     """Raise the appropriate exception for non-2xx responses."""
-    try:
-        response_json = response.json()
-    except (ValueError, AttributeError):
-        response_json = {}
-    if not isinstance(response_json, dict):
-        response_json = {}
     if response.status_code not in [200, 201, 204]:
-        meta = response_json.get("meta")
-        meta_error = meta.get("error") if isinstance(meta, dict) else None
-        error_code = None
+        try:
+            response_json = response.json()
+        except (ValueError, AttributeError):
+            response_json = {}
         if response_json.get("error"):
             message = (
                 f"HTTP-error-code: {response.status_code}, "
                 f"Error: {response_json.get('error')}"
             )
-        elif isinstance(meta_error, dict) and meta_error.get("errorMessage"):
-            error_code = meta_error.get("errorCode")
-            message = (
-                f"HTTP-error-code: {response.status_code}, "
-                f"Error: {meta_error['errorMessage']} ({error_code})"
-            )
-            url = getattr(response, "url", None)
-            if isinstance(url, str) and url:
-                # Path only: query strings are not logged.
-                message += f", path: {urlsplit(url).path}"
-            if meta.get("requestId"):
-                message += f", requestId: {meta['requestId']}"
         else:
             error_message = ERROR_CODE_EXCEPTION_MAPPING.get(
                 response.status_code, {}
@@ -112,7 +95,7 @@ def raise_for_error(response: requests.Response) -> None:
         exc = ERROR_CODE_EXCEPTION_MAPPING.get(response.status_code, {}).get(
             "raise_exception", QualtricsError
         )
-        raise exc(message, response, error_code=error_code) from None
+        raise exc(message, response) from None
 
 
 class Client:  # pylint: disable=too-many-instance-attributes
@@ -342,6 +325,7 @@ class Client:  # pylint: disable=too-many-instance-attributes
         body: Optional[Dict[str, Any]] = None,
         json: Optional[Dict[str, Any]] = None,
         path: Optional[str] = None,
+        stream: bool = False,
     ) -> Any:
         """
         Sends an HTTP request to the specified API endpoint.
@@ -355,6 +339,12 @@ class Client:  # pylint: disable=too-many-instance-attributes
         headers = headers or {}
         body = body or {}
         headers, params = self.authenticate(headers, params)
+        LOGGER.info(
+            "HTTP_REQUEST method=%s url=%s params=%s",
+            method.upper(),
+            endpoint,
+            params,
+        )
         try:
             return self._make_request(
                 method,
@@ -363,7 +353,8 @@ class Client:  # pylint: disable=too-many-instance-attributes
                 params=params,
                 data=body,
                 json=json,
-                timeout=self.request_timeout
+                timeout=self.request_timeout,
+                stream=stream,
             )
         except QualtricsUnauthorizedError:
             # Token expired mid-sync; force refresh and retry once
@@ -377,7 +368,8 @@ class Client:  # pylint: disable=too-many-instance-attributes
                 params=params,
                 data=body,
                 json=json,
-                timeout=self.request_timeout
+                timeout=self.request_timeout,
+                stream=stream,
             )
 
     @backoff.on_exception(
@@ -437,13 +429,14 @@ class Client:  # pylint: disable=too-many-instance-attributes
         self,
         path: str,
         full_url: Optional[str] = None,
+        stream: bool = False,
     ) -> requests.Response:
         """GET request returning the raw response (for file downloads)."""
         url = full_url or f"{self.base_url}/{path}"
         headers = dict(self._get_headers())
         # remove Content-Type for binary downloads
         headers.pop("Content-Type", None)
-        return self.make_request("GET", url, headers=headers)
+        return self.make_request("GET", url, headers=headers, stream=stream)
 
     def poll_export(
         self,

@@ -53,6 +53,9 @@ This tap:
 - Primary keys: `id`
 - Replication strategy: INCREMENTAL
 - Replication key: `timestamp`
+- Discovery samples up to 50 records per event type. Sync downloads each export
+  to temporary disk before reading records, retrying interrupted downloads for
+  up to five attempts. Ensure temporary disk space is available for the full export.
 
 ### Libraries
 
